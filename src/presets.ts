@@ -153,6 +153,24 @@ export interface ProviderRoute {
   /** The one model this route exposes, as the picker shows it. Provider-neutral spelling. */
   model: { id: string; name: string }
   /**
+   * The model id to put ON THE WIRE, when it differs from the channel's own.
+   *
+   * 🔴 **This is what lets a route reuse an existing channel instead of demanding a new one**
+   * (owner directive 2026-12-01: 「不需要我额外配置，直接使用供应组里的 opencode go 即可」).
+   *
+   * A Go channel stores `model: 'deepseek-v4.1-flash'` because that is what it serves today.
+   * Hy4 Flash lives on the SAME Go subscription, same key, same base URL — only the model name in
+   * the request body differs. Requiring the user to add a second channel just to change that one
+   * string is configuration for configuration's sake: two entries, one key, and a standing risk
+   * that they drift.
+   *
+   * ⇒ A route may declare the wire model it wants. `buildPiModel()` substitutes it at dispatch,
+   * so the channel keeps describing the account and the ROUTE decides the model.
+   *
+   * ⚠️ Absent means "use the channel's own `model`" — the pre-existing behaviour, unchanged.
+   */
+  wireModel?: string
+  /**
    * Which channels may serve this route.
    *
    * 🔴 **A predicate over the resolved channel, not a list of preset ids.** The rule a user
@@ -311,7 +329,27 @@ export const PROVIDER_ROUTES: readonly ProviderRoute[] = [
     id: 'any-hy',
     name: 'Any Hy',
     model: { id: 'deepseek-hy4-flash', name: 'Hy4 Flash' },
-    serves: (channel) => channel.model === 'hy4-flash',
+    // 🔴 Owner directive 2026-12-01: 「不需要我额外配置，直接使用供应组里的 opencode go 即可」.
+    // A Go channel already holds the key and the endpoint; Hy4 Flash rides the SAME subscription.
+    // So this route rewrites only the model name at dispatch and needs no channel of its own.
+    wireModel: 'hy4-flash',
+    /**
+     * Which channels may serve this route.
+     *
+     * 🔴 **A Go channel counts even though its stored model is DeepSeek.** That is the point of
+     * {@link ProviderRoute.wireModel}: the channel describes the ACCOUNT (Go subscription, one key,
+     * one endpoint), and the route decides which MODEL that account is asked for. Filtering on the
+     * stored `model` here would make "reuse the existing channel" impossible and put us back to
+     * demanding a second entry for the same key.
+     *
+     * ⚠️ Deliberately narrow: only channels that speak the OpenCode Go dialect (`preset:
+     * 'opencode-go'`). A `tencent-tokenhub` or `ollama` channel cannot serve `hy4-flash` — it
+     * would be asking a different provider for a model it has never heard of, and the failure
+     * would arrive as an opaque upstream 4xx.
+     */
+    serves: (channel) =>
+      channel.model === 'hy4-flash'
+      || (channel as { preset?: string }).preset === 'opencode-go',
     caps: HY4_FLASH_CAPS,
     // 🔴 The owner's requirement, satisfied through the host's own default slot rather than by
     // rewriting requests. See the note on `ProviderRoute.defaultEffort`.
@@ -330,13 +368,20 @@ export const PROVIDER_ROUTES: readonly ProviderRoute[] = [
  *
  * ⚠️ "Claims" is computed against the OTHER routes, not against this one, so the answer does not
  * depend on which route happens to be asked first.
+ *
+ * 🔴 Channels are matched by their **preset and their stored model**, never by the route's
+ * `wireModel`: a route that rewrites the model at dispatch must still find the plain Go channel it
+ * is going to rewrite. Passing `wireModel` in here would make a route unable to see its own
+ * channels.
  * @param route - the route being tested.
- * @param channel - the channel, by wire model id.
+ * @param channel - the channel, with its own stored model and preset.
  * @returns whether this route may serve that channel.
  */
-export function routeServes(route: ProviderRoute, channel: { model: string }): boolean {
+export function routeServes(route: ProviderRoute, channel: { model: string; preset?: string }): boolean {
   if (route.serves(channel)) return true
   if (route.fallback !== true) return false
+  // The fallback route owns whatever no other route claims — but a route whose `serves` accepts a
+  // channel keeps it, even if that channel's stored model is the fallback route's own spelling.
   return !PROVIDER_ROUTES.some((other) => other !== route && other.serves(channel))
 }
 

@@ -8,6 +8,47 @@
 > （每个 release 提交对应那一版的内容）。正文本身未丢失，只是被并入了上方标题。
 > 工具已修（改为插入 + 集合包含判据），**但历史边界不予臆造回填** —— 猜一个边界比缺一个边界更坏。
 
+## v0.0.44
+
+### 免配置：`Any Hy` 直接复用已有的 OpenCode Go 渠道
+
+owner 2026-12-01：「不需要我额外配置，直接使用供应组里的 opencode go 即可」。
+
+`0.0.41` 把 Hy4 Flash 做成了**第二条渠道**，要求用户再配一遍 key —— 而那个 key 和端点
+跟已有的 Go 渠道**完全一样**，只有请求体里的模型名不同。为改一个字符串要求用户复制一份配置，
+是「为配置而配置」：两条渠道、一个 key、还多一处会漂的地方。
+
+#### 改法：让 ROUTE 声明要发的模型名
+
+新增 `ProviderRoute.wireModel`：
+
+| 层 | 管什么 |
+|---|---|
+| **渠道** | 描述**账号** —— Go 订阅、一个 key、一个端点（`preset: opencode-go`） |
+| **路由** | 决定**模型** —— `any-hy` 声明 `wireModel: 'hy4-flash'`，派发时替换 |
+
+`buildPiModel(channel, route)` 用 `route?.wireModel ?? channel.model` 决定出站 id。
+`any-hy` 的 `serves` 因此也接受 `preset: 'opencode-go'` 的渠道 —— **用户什么都不用加**。
+
+⚠️ **刻意窄**：只认 `opencode-go` 预设。`tencent-tokenhub` / `ollama` 不会被征用 ——
+向另一家要一个它没听说过的模型，只会得到一个看不懂的上游 4xx。
+
+🔴 **能力也必须跟着路由走**：`buildPiModel` 的 `contextWindow` / `maxTokens` 在路由存在时取
+**路由的**，否则 Hy4 会被按 DeepSeek 的尺寸切（64k 输出 vs 384k）。用例正反都钉住。
+
+#### 负控制（两条，各精确红）
+
+| 把什么改坏 | 结果 |
+|---|---|
+| `buildPiModel` 用回 `channel.model` | **红 1 条**（`any-hy` 发出的是 `deepseek-v4.1-flash`） |
+| `any-hy.serves` 去掉 Go 预设分支 | **红 1 条**（免配置复用消失） |
+
+⚠️ **第二条第一次做时全绿** —— 说明「免配置复用」当时**一条用例都没有**。补了
+`the Any Hy route reuses existing Go channels` 这一组（6 条）之后它才红。
+「跑绿」不等于「有人在守」，本轮第二次踩到同一件事。
+
+**439 用例 ✓** / typecheck 双半 ✓ / build ✓ / pack-check ✓。node half 变了 ⇒ **需重启宿主**。
+
 ## v0.0.43
 
 ### 🔴 P0 修正：目录查询返回了别的路由的模型，两条路由全部加载失败

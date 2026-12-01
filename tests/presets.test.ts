@@ -6,10 +6,66 @@ import {
   CHANNEL_PRESETS,
   DEFAULT_CONTEXT_WINDOW,
   DEFAULT_MAX_TOKENS,
+  PROVIDER_ROUTES,
+  providerRoute,
+  routeServes,
   presetById,
   presetIds,
 } from '../src/presets.js'
 import { probeUrlsFor } from '../src/balance.js'
+
+/**
+ * 🔴 Owner directive 2026-12-01: 「不需要我额外配置，直接使用供应组里的 opencode go 即可」.
+ *
+ * The whole value of this block is that a Go channel ALREADY CONFIGURED for DeepSeek can serve
+ * the Hy4 route without the user adding anything. Every assertion here exists because removing
+ * the corresponding behaviour once left the suite fully green — a gate nobody was watching.
+ */
+describe('the Any Hy route reuses existing Go channels', () => {
+  const hy = providerRoute('any-hy')!
+  /** A Go channel as the user actually has it: preset-backed, storing the DeepSeek model. */
+  const goChannel = { model: ADVERTISED_MODEL_ID, preset: 'opencode-go' }
+
+  it('🔴 a plain Go channel serves Any Hy without any extra configuration', () => {
+    expect(routeServes(hy, goChannel)).toBe(true)
+    // And it does so while the stored model still says DeepSeek — that is the reuse.
+    expect(goChannel.model).not.toBe('hy4-flash')
+  })
+
+  it('🔴 the rewrite is declared by the ROUTE, so the channel needs no change', () => {
+    // If this were undefined the request would go out as `deepseek-v4.1-flash` while the picker
+    // said Hy4 Flash — the "control that reports a choice it never applies" defect.
+    expect(hy.wireModel).toBe('hy4-flash')
+  })
+
+  it('🔴 a channel on another provider is NOT drafted into the Hy4 route', () => {
+    // Narrow on purpose: asking TokenHub or Ollama for `hy4-flash` would be a different provider
+    // that has never heard of the model, and it would surface as an opaque upstream 4xx.
+    expect(routeServes(hy, { model: ADVERTISED_MODEL_ID, preset: 'tencent-tokenhub' })).toBe(false)
+    expect(routeServes(hy, { model: ADVERTISED_MODEL_ID, preset: 'ollama' })).toBe(false)
+  })
+
+  it('🔴 a channel that already spells hy4-flash serves it too, preset or not', () => {
+    expect(routeServes(hy, { model: 'hy4-flash' })).toBe(true)
+  })
+
+  it('🔴 the DeepSeek route keeps its own Go channels overlapping (both routes available)', () => {
+    // Sharing a channel is intended: the ACCOUNT is the same, the MODEL is the route's choice.
+    // A design that made these exclusive would force the user to pick one and lose the other.
+    const deepseek = providerRoute('any-deepseek')!
+    expect(routeServes(deepseek, goChannel)).toBe(true)
+  })
+
+  it('every route that rewrites the model also declares its own capacities', () => {
+    // A rewritten model with the channel's capacities is worse than no rewrite: the request would
+    // be sized as the wrong model (64k output cut at 384k, or vice versa).
+    for (const route of PROVIDER_ROUTES) {
+      if (route.wireModel === undefined) continue
+      expect(route.caps.contextWindow, `${route.id} needs its own context window`).toBeGreaterThan(0)
+      expect(route.caps.maxTokens, `${route.id} needs its own output cap`).toBeGreaterThan(0)
+    }
+  })
+})
 
 describe('presets', () => {
   it('advertises exactly one model id', () => {

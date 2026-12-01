@@ -54,7 +54,7 @@ import { openAICompletionsApi } from '@earendil-works/pi-ai/api/openai-completio
 import { openAIResponsesApi } from '@earendil-works/pi-ai/api/openai-responses.lazy'
 import { anthropicMessagesApi } from '@earendil-works/pi-ai/api/anthropic-messages.lazy'
 
-import { ADVERTISED_MODEL_ID, ADVERTISED_MODEL_NAME, CLIENT_USER_AGENT, OPENCODE_SESSION_FALLBACK, OPENCODE_SESSION_HEADER, PROVIDER_ROUTES, V41_FLASH_CAPS, providerRoute, routeForChannel, routeServes, type ChannelApi, type ChannelModality } from './presets.js'
+import { ADVERTISED_MODEL_ID, ADVERTISED_MODEL_NAME, CLIENT_USER_AGENT, OPENCODE_SESSION_FALLBACK, OPENCODE_SESSION_HEADER, PROVIDER_ROUTES, V41_FLASH_CAPS, providerRoute, routeForChannel, routeServes, type ChannelApi, type ChannelModality, type ProviderRoute } from './presets.js'
 import type { ResolvedChannel } from './channels.js'
 import { groupMembers, selectChannel, type RouteFailure } from './route.js'
 import { SupplyStatus, canFallBackToGroup, canSwitchAttempt, orderWithCooldowns, shouldCoolDown, type QuotaCooldown } from './failover.js'
@@ -171,9 +171,15 @@ export const PROVIDER_RETRY_POLICY: ResolvedRetryPolicy = Object.freeze({
  */
 export function effectiveReasoningEfforts(
   channel: ResolvedChannel | undefined,
+  route?: ProviderRoute,
 ): Record<string, string | null> {
   const declared = channel?.reasoningEfforts
   if (declared !== undefined && Object.keys(declared).length > 0) return declared
+  // 🔴 The ROUTE wins over the channel's model id when one is given: a Go channel stores
+  // `deepseek-v4.1-flash` but may be dispatched as Hy4 Flash, whose table is `none`/`high`.
+  // Resolving by the stored model would advertise `low`/`medium`/`max` to a caller whose upstream
+  // refuses them — the exact defect this function's fallback exists to prevent.
+  if (route !== undefined) return route.caps.reasoningEfforts
   return routeForChannel(channel ?? {}).caps.reasoningEfforts
 }
 
@@ -297,14 +303,18 @@ export function requestHeadersFor(channel: ResolvedChannel, sessionId: unknown):
 }
 
 /**
- * Build the pi-ai model entry for one channel.
+ * Build the pi-ai model entry for one channel, optionally subordinate to a route.
  *
  * The advertised id (`deepseek-v4.1-flash`) never reaches the wire here: each channel's own
- * `model` does. That substitution is the entire reason this layer exists.
+ * `model` does — **unless the route declares a `wireModel`**, in which case that wins. The
+ * substitution is the entire reason this layer exists, and it is what lets `Any Hy` reuse an
+ * existing Go channel instead of demanding a second entry for the same key
+ * (owner directive 2026-12-01).
  * @param channel - the resolved channel.
+ * @param route - the route dispatching this request, when it is one of ours.
  * @returns a pi-ai chat model describing that relay's view of the model.
  */
-export function buildPiModel(channel: ResolvedChannel): Model<Api> {
+export function buildPiModel(channel: ResolvedChannel, route?: ProviderRoute): Model<Api> {
   // 🔴 The thinking map is pi-ai's own translation layer, not ours.
   //
   // The harness sends `GenerateOptions.reasoningEffort` (a level name), pi-ai takes a
@@ -323,7 +333,7 @@ export function buildPiModel(channel: ResolvedChannel): Model<Api> {
   // this file keeps documenting.
   const thinkingLevelMap = ((): Record<string, string> | undefined => {
     const declared: Record<string, string> = {}
-    for (const [level, wire] of Object.entries(effectiveReasoningEfforts(channel))) {
+    for (const [level, wire] of Object.entries(effectiveReasoningEfforts(channel, route))) {
       if (typeof wire === 'string') declared[level] = wire
     }
     return Object.keys(declared).length === 0 ? undefined : declared
@@ -331,7 +341,15 @@ export function buildPiModel(channel: ResolvedChannel): Model<Api> {
   const hasThinking = thinkingLevelMap !== undefined
 
   return {
-    id: channel.model,
+    /**
+     * 🔴 The route's `wireModel` wins over the channel's own `model`.
+     *
+     * This ONE substitution is what lets `Any Hy` ride the existing Go channel: same key, same
+     * base URL, only the model name in the body differs. Without it the route would send
+     * `deepseek-v4.1-flash` while the picker said Hy4 Flash — a control that reports a choice the
+     * wire never receives.
+     */
+    id: route?.wireModel ?? channel.model,
     name: channel.label,
     api: channel.api as Api,
     provider: PROVIDER_ID,
@@ -340,8 +358,11 @@ export function buildPiModel(channel: ResolvedChannel): Model<Api> {
     // Costs are unknown here (no price table ships with this plugin) and zero is the honest
     // value: pi-ai uses `cost` only to annotate usage, never to route or size a request.
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-    contextWindow: channel.contextWindow,
-    maxTokens: channel.maxTokens,
+    // ⚠️ Capacities follow the MODEL, so a route that rewrites the model must also supply its
+    // numbers — otherwise Hy4 Flash would be sized as DeepSeek (1M vs 1.048M context, 384k vs 64k
+    // output) and a long request would be cut at the wrong ceiling.
+    contextWindow: route === undefined ? channel.contextWindow : route.caps.contextWindow,
+    maxTokens: route === undefined ? channel.maxTokens : route.caps.maxTokens,
     reasoning: hasThinking,
     ...hasThinking ? { thinkingLevelMap: thinkingLevelMap as Record<string, string> } : {},
     ...channel.compat === undefined ? {} : { compat: channel.compat as Record<string, never> },
@@ -1003,7 +1024,7 @@ export class AnyDeepSeekAdapter extends LlmAdapter {
     // 🔴 The levels come from {@link effectiveReasoningEfforts}, NOT from the channel alone: a
     // channel that declares none inherits the model's table, so the thinking control exists from
     // first-run setup instead of appearing only after someone hand-declares a map.
-    const efforts = Object.entries(effectiveReasoningEfforts(channel))
+    const efforts = Object.entries(effectiveReasoningEfforts(channel, route))
       .filter(([, wire]) => wire !== null)
       .map(([id]) => id)
     /**
@@ -1221,7 +1242,9 @@ export class AnyDeepSeekAdapter extends LlmAdapter {
         // 🔴 Fresh PER ATTEMPT, not hoisted out of the loop. The collection captures this channel's
         // baseURL, model and auth; reusing one across members would send the second member's
         // request to the first member's endpoint.
-        const model = buildPiModel(channel)
+        // 🔴 `route` is passed so a rewriting route (Any Hy) sends ITS model name on the wire
+        // instead of the channel's stored one — see `ProviderRoute.wireModel`.
+        const model = buildPiModel(channel, route)
         const models = createModels()
         models.setProvider(createProvider({
           id: PROVIDER_ID,

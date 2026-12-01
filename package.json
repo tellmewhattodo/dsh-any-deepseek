@@ -1,7 +1,7 @@
 {
   "name": "dsh-any-deepseek",
-  "version": "0.0.43",
-  "description": "One DeepSeek V4.1 Flash provider for DeepSeek Harness: paste a key per channel, switch channels manually, token usage booked per real upstream.",
+  "version": "0.0.44",
+  "description": "Two DeepSeek-Harness provider routes over one channel table: Any DeepSeek (V4.1 Flash) and Any Hy (Hy4 Flash). Paste a key per channel, switch channels manually, token usage booked per real upstream.",
   "license": "MIT",
   "repository": {
     "type": "git",

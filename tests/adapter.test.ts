@@ -14,7 +14,20 @@ import {
   toTokenUsage,
   type AdapterDeps,
 } from '../src/adapter.js'
-import { ADVERTISED_MODEL_ID, HY4_FLASH_CAPS, OPENCODE_SESSION_FALLBACK, PROVIDER_ROUTES } from '../src/presets.js'
+import { ADVERTISED_MODEL_ID, HY4_FLASH_CAPS, OPENCODE_SESSION_FALLBACK, PROVIDER_ROUTES, type ProviderRoute } from '../src/presets.js'
+
+/**
+ * Look a route up by id, failing loudly when it is gone.
+ *
+ * ⚠️ Written as a helper rather than an index into `PROVIDER_ROUTES[1]` on purpose: an index
+ * assertion silently starts testing a DIFFERENT route the day the array is reordered, and the
+ * symptom would be a green test proving nothing.
+ */
+function routeById(id: string): ProviderRoute {
+  const found = PROVIDER_ROUTES.find((candidate) => candidate.id === id)
+  if (found === undefined) throw new Error(`no provider route "${id}" — the test would be vacuous`)
+  return found
+}
 import { SupplyStatus, QuotaCooldown } from '../src/failover.js'
 import type { ResolvedChannel } from '../src/channels.js'
 import type { LedgerEntry } from '../src/usage-ledger.js'
@@ -36,8 +49,7 @@ function noCooldown(): QuotaCooldown {
 }
 
 /** A resolved channel with the fields the adapter reads. */
-function channel(overrides: Partial<ResolvedChannel> = {}): ResolvedChannel {
-  return {
+function channel(overrides: Partial<ResolvedChannel> = {}): ResolvedChannel {  return {
     id: 'go',
     label: 'OpenCode Go',
     api: 'openai-completions',
@@ -92,6 +104,42 @@ describe('buildPiModel', () => {
     const model = buildPiModel(channel({ model: 'deepseek/deepseek-v4.1-flash' }))
     expect(model.id).toBe('deepseek/deepseek-v4.1-flash')
   })
+
+  /**
+   * 🔴 Owner directive 2026-12-01: 「不需要我额外配置，直接使用供应组里的 opencode go 即可」.
+   *
+   * A Go channel already holds the key and the endpoint; Hy4 Flash rides the SAME subscription.
+   * So the route rewrites the model name at dispatch rather than asking for a second channel.
+   *
+   * ⚠️ This is the assertion that keeps "reuse the channel" from silently degrading into "the
+   * picker says Hy4 but the wire says DeepSeek" — a control reporting a choice it never applies.
+   */
+  it('🔴 a route with a wireModel overrides the channel\'s own model id', () => {
+    const hy = routeById('any-hy')
+    const model = buildPiModel(channel({ model: ADVERTISED_MODEL_ID }), hy)
+    expect(model.id).toBe('hy4-flash')
+    expect(model.id).not.toBe(ADVERTISED_MODEL_ID)
+  })
+
+  it('🔴 a route with a wireModel also supplies ITS OWN capacities', () => {
+    // Same channel, two routes, two different models ⇒ two different ceilings. Sizing Hy4 as
+    // DeepSeek would cut a long request at the wrong limit (64k output vs 384k).
+    const hy = routeById('any-hy')
+    const asHy = buildPiModel(channel({ model: ADVERTISED_MODEL_ID }), hy)
+    const asDeepSeek = buildPiModel(channel({ model: ADVERTISED_MODEL_ID }), routeById('any-deepseek'))
+    expect(asHy.contextWindow).toBe(1_048_576)
+    expect(asHy.maxTokens).toBe(65_536)
+    expect(asDeepSeek.contextWindow).toBe(1_000_000)
+    expect(asDeepSeek.maxTokens).toBe(384_000)
+  })
+
+  it('🔴 without a route the channel\'s own model and capacities still win (no regression)', () => {
+    const model = buildPiModel(channel({ model: 'some-custom-model', contextWindow: 1234, maxTokens: 56 }))
+    expect(model.id).toBe('some-custom-model')
+    expect(model.contextWindow).toBe(1234)
+    expect(model.maxTokens).toBe(56)
+  })
+
   it('carries the endpoint and capacities so no catalog lookup is needed', () => {
     const model = buildPiModel(channel())
     expect(model.baseUrl).toBe('https://relay.example/v1')
