@@ -20,7 +20,7 @@ import type { Context } from 'cordis'
 import { join } from 'node:path'
 
 import { PluginConfigSchema, unwrap, unwrapChannels, type PluginConfigValue } from './config.js'
-import { ADVERTISED_MODEL_ID, ADVERTISED_MODEL_NAME, CHANNEL_PRESETS, PROVIDER_ROUTES, presetIds } from './presets.js'
+import { advertisedRoutes, CHANNEL_PRESETS, PROVIDER_ROUTES, presetIds } from './presets.js'
 import { allChannels, resolveChannels } from './channels.js'
 import { AnyDeepSeekAdapter, PROVIDER_ID, PROVIDER_NAME, type HarnessImageRef } from './adapter.js'
 import { SupplyStatus, QuotaCooldown } from './failover.js'
@@ -309,9 +309,11 @@ export function apply(ctx: Context, config: PluginConfigValue): void {
       channels,
       resolveKey,
       listPresets: () => presetIds().map((id) => ({ id, displayName: CHANNEL_PRESETS[id]?.displayName ?? id })),
-      // The advertises model NAME, not the provider name: the panel prints this inside
-      // "一个模型（…）", so a provider name there reads as a copy-paste slip to the user.
-      advertised: () => ({ id: ADVERTISED_MODEL_ID, name: ADVERTISED_MODEL_NAME }),
+      // 🔴 Every route, as the panel must describe them. It used to hand over a single model name,
+      // which the panel printed inside 「只提供一个模型（…）」. Adding `any-hy` made that sentence
+      // false with no signal — a test pinned the WORDS, not the fact. Deriving from the same table
+      // the router reads is what makes the next route change the panel's claim automatically.
+      advertised: () => advertisedRoutes(),
       // The live selection, so the sidebar can name the active provider (owner 2026-11-03).
       current,
       // The supply group, as the panel needs it: the configured order (which IS the priority) plus

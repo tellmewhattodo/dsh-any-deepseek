@@ -102,11 +102,30 @@ export interface SupplyState {
   lastSwitch?: { from: string; to: string; code: string; atMs: number }
 }
 
+/** One provider route as the panel names it, mirrored from `AdvertisedRoute` on the node half. */
+export interface AdvertisedRoute {
+  id: string
+  name: string
+  model: { id: string; name: string }
+}
+
 /** `/any-deepseek/channels` response. */
 export interface ChannelsResponse {
   channels: ChannelRow[]
   presets: Array<{ id: string; displayName: string }>
-  model: { id: string; name: string }
+  /**
+   * Every registered provider route and the one model each exposes.
+   *
+   * 🔴 **A list, because the plugin registers more than one route.** This replaced a single
+   * `model: { id, name }`, which could only ever describe one route while the page below the
+   * header configures all of them — the header said 「只提供一个模型」 and was wrong from the
+   * moment `any-hy` shipped.
+   *
+   * ⚠️ Required, not optional: a response without it means the node half is older than this
+   * bundle, and the honest rendering of "I do not know how many routes there are" is a visible
+   * gap rather than a confident single-model sentence.
+   */
+  routes: AdvertisedRoute[]
   /**
    * The channel id currently serving requests (owner request 2026-11-03), or the
    * {@link SUPPLY_GROUP_ID} sentinel when the supply group is serving.
@@ -519,10 +538,10 @@ const BASE = '/any-deepseek'
 export async function fetchChannels(): Promise<ChannelsResponse> {
   try {
     const response = await fetch(`${BASE}/channels`, { headers: { accept: 'application/json' } })
-    if (!response.ok) return { channels: [], presets: [], model: { id: '', name: '' } }
+    if (!response.ok) return { channels: [], presets: [], routes: [] }
     return (await response.json()) as ChannelsResponse
   } catch {
-    return { channels: [], presets: [], model: { id: '', name: '' } }
+    return { channels: [], presets: [], routes: [] }
   }
 }
 

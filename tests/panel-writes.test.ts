@@ -32,6 +32,23 @@ function pageSource(): string {
   return readFileSync(join(process.cwd(), 'src', 'client', 'SettingsPage.tsx'), 'utf-8')
 }
 
+/**
+ * The rendered HEADER of the page, and nothing else.
+ *
+ * 🔴 Added 2026-12-01 because a `not.toContain` over the whole file is the wrong instrument for
+ * "the panel must not SAY this": the comments that document the defect quote the offending
+ * sentence verbatim. A whole-file search then fails on its own documentation — and the tempting
+ * repair is to delete the quote, which is how a bug's record gets destroyed by its own test.
+ * @returns the text between `<header className="ad-head">` and its closing tag.
+ */
+function headerSource(): string {
+  const page = pageSource()
+  const start = page.indexOf('<header className="ad-head">')
+  const end = page.indexOf('</header>', start)
+  if (start === -1 || end === -1) throw new Error('the panel header moved; update `headerSource`')
+  return page.slice(start, end)
+}
+
 describe('settings writes use real paths', () => {
   it('nested writes go through mutate, never through the single-segment set()', () => {
     const source = clientSource()
@@ -659,17 +676,64 @@ describe('面板文案 (EAP rewrite, owner 2026-10-23)', () => {
    * The text is part of the product here: the panel is the only place most users will ever read
    * about this plugin. Each assertion below pins a FACT the panel must state, because leaving it
    * out means the reader infers something else.
+   *
+   * 🔴 **2026-12-01: two of these assertions were pinning a LIE, and stayed green through the
+   * releases that made them false.** They asserted the sentence 「只提供一个模型」 and
+   * 「不会自动切换」 — both true when written, both false once `0.0.41` added `any-hy` and `0.0.34`
+   * / `0.0.38` added the group walk and the out-of-credit takeover. They kept passing because the
+   * WORDS were still there. That is the exact failure mode this repo keeps paying for: a judgement
+   * that pins a description instead of the fact the description is about.
+   *
+   * The replacements assert the SHAPE that makes drift impossible — the header is derived from the
+   * route table and names no fixed count — rather than one particular true sentence.
    */
-  it('states which provider this page configures, and that there is exactly one model', () => {
-    const page = pageSource()
-    expect(page).toContain('any-deepseek 这一个 provider')
-    // The one-model fact is the plugin's entire shape; a reader who misses it thinks this is a
-    // multi-model switcher.
-    expect(page).toContain('只提供一个模型')
+
+  it('🔴 the header does not claim a fixed number of providers or models', () => {
+    // The lie was a COUNT hardcoded in prose: 「any-deepseek 这一个 provider」 printed above a page
+    // that configures two routes, and a model name baked in as the only one. Any future route makes
+    // the same claim false again, so the header must not carry a count at all — it renders whatever
+    // `/channels` reports.
+    //
+    // ⚠️ Scoped to the <header> element and aimed at the SHAPE, not at a phrase. A `not.toContain`
+    // on the old wording is the wrong instrument twice over: the comments documenting the defect
+    // quote it, and so does any honest rephrasing. What must never come back is a hardcoded name or
+    // a hardcoded GLOBAL count.
+    const header = headerSource()
+    // Names come from data…
+    expect(header).toContain('advertisedRoutes.map')
+    expect(header).toContain('route.name')
+    expect(header).toContain('route.model.name')
+    // …and no route or model NAME is spelled out to go stale.
+    // ⚠️ Bare names, not quoted ones. The first version of this check asserted `'Any DeepSeek'`
+    // (with quotes) and the negative control — hardcoding the name back as JSX text — STAYED GREEN,
+    // because JSX text carries no quotes. A judgement that cannot be made to fail is decoration.
+    expect(header).not.toContain('DeepSeek V4.1 Flash')
+    expect(header).not.toContain('Hy4 Flash')
+    expect(header).not.toContain('Any Hy')
+    expect(header).not.toContain('Any DeepSeek')
+    // No GLOBAL count of routes. 🔴 Deliberately NOT a blanket ban on 「N 个模型」: the header says
+    // 「每个 provider 各自只提供一个模型」, which is a PER-PROVIDER fact and a true one — it is the
+    // plugin's whole shape, and deleting it would let a reader mistake this for a model router.
+    // A previous version of this judgement banned the phrase outright and went red on that
+    // sentence, i.e. the judgement was wrong and the copy was right.
+    expect(header).not.toMatch(/[一二两三四五1-9]\s*个\s*provider/)
+    expect(header).not.toMatch(/对外只提供/)
   })
 
-  it('🔴 says selecting a channel does NOT fail over — the cost of that silently missing is a wrong expectation', () => {
-    expect(pageSource()).toContain('不会自动切换')
+  it('🔴 the header does not claim requests never switch suppliers', () => {
+    // Measured false since 0.0.34 (group priority walk) and 0.0.38 (single channel out of credit
+    // ⇒ continue inside the group). The panel printed 「不会自动切换」 directly above a supply group
+    // box that was at that very moment displaying a switch it had performed.
+    //
+    // The judgement is the CLAIM being absent, so it is written as "no blanket denial": the header
+    // must name the circumstance under which switching DOES happen, and must not contain an
+    // unqualified never-switch phrase.
+    const header = headerSource()
+    expect(header).toContain('没余额')
+    expect(header).toContain('供应组')
+    // An unqualified denial is the defect; 不会静默换一家 (qualified by 静默) is the honest form.
+    expect(header).not.toContain('不会自动切换')
+    expect(header).not.toContain('不会切换')
   })
 
   it('names the exact config key where the secret lands', () => {

@@ -233,7 +233,9 @@ describe('a failed provider read must not blank the line (2026-11-18)', () => {
     const lenient = api.slice(lenientStart, strictStart)
     const strict = api.slice(strictStart, strictEnd)
     expect(lenient).toContain('catch {')
-    expect(lenient).toContain("model: { id: '', name: '' }")
+    // The lenient body's "route is dead" answer is an EMPTY LIST, not a placeholder model: it still
+    // has to say how many routes it knows about, and after the 2026-12-01 fix that number is 0.
+    expect(lenient).toContain('routes: []')
     // The strict body has NO catch: a failure must reach the caller as a rejection, so the seat can
     // keep the last known name instead of rendering an empty list as "nothing is selected".
     expect(strict).not.toContain('catch')

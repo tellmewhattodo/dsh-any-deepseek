@@ -19,6 +19,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 
 import type { ResolvedChannel } from './channels.js'
+import type { AdvertisedRoute } from './presets.js'
 import { PROVIDER_ID, requestHeadersFor } from './adapter.js'
 import {
   balanceUrls,
@@ -47,8 +48,19 @@ export interface RouteDeps {
   resolveKey: (ref: string) => Promise<string | undefined>
   /** Preset ids and labels for the "add channel" picker. */
   listPresets: () => Array<{ id: string; displayName: string }>
-  /** The single advertised model. */
-  advertised: () => { id: string; name: string }
+  /**
+   * Every registered provider route, with the one model each exposes.
+   *
+   * 🔴 **A LIST, derived from the routing table — not an `{id, name}` pair.** The panel used to be
+   * handed a single `model` field and printed it inside hardcoded prose saying 「只提供一个模型」.
+   * Adding `any-hy` then made that prose false while the field kept answering confidently, and
+   * nothing went red. Handing the whole list over is what lets the header describe the plugin
+   * from the same table the router uses, so a third route cannot silently outdate the sentence.
+   *
+   * ⚠️ Carries no `serves` predicate and no capability numbers: the panel's job is to NAME the
+   * routes, and shipping the rule would invite a second copy of it on the client.
+   */
+  advertised: () => AdvertisedRoute[]
   /**
    * The channel id that currently serves requests.
    *
@@ -602,7 +614,16 @@ export function registerStatsRoutes(ctx: unknown, webServer: WebServerLike, deps
         json(res, 200, {
           channels: rows,
           presets: deps.listPresets(),
-          model: deps.advertised(),
+          /**
+           * 🔴 `routes`, not `model`.
+           *
+           * The old `model: { id, name }` was a single-model fact baked into the wire format. Once
+           * a second route existed it could only ever answer for one of them, so the panel printed
+           * 「只提供一个模型：DeepSeek V4.1 Flash」 above a table that configures both. The field is
+           * renamed rather than widened in place because a reader that still sees `model` would
+           * keep rendering the old lie; a missing `routes` is a visible gap instead.
+           */
+          routes: deps.advertised(),
           // 🔴 The live selection travels with the list so the sidebar can name the active
           // provider without a second request. Absent (not empty-string) when nothing is selected:
           // "no channel chosen" and "a channel whose id is empty" must not look the same.

@@ -3,6 +3,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import {
   ADVERTISED_MODEL_ID,
+  advertisedRoutes,
   CHANNEL_PRESETS,
   DEFAULT_CONTEXT_WINDOW,
   DEFAULT_MAX_TOKENS,
@@ -13,6 +14,46 @@ import {
   presetIds,
 } from '../src/presets.js'
 import { probeUrlsFor } from '../src/balance.js'
+
+/**
+ * 🔴 The panel's description of this plugin is DERIVED, not written.
+ *
+ * Why this block exists (2026-12-01): the panel header said 「只提供一个模型：DeepSeek V4.1 Flash」
+ * in hardcoded prose. `0.0.41` added the `any-hy` route, the prose stayed, and a test kept it
+ * green by asserting the sentence itself. The header described a plugin that no longer existed,
+ * on the very page that configures both routes.
+ *
+ * ⇒ The durable fix is not a better sentence, it is that there is no sentence: `advertisedRoutes()`
+ * is what the panel renders, so adding a route renames the header by existing. These assertions
+ * pin that derivation, so it cannot be quietly replaced by a literal again.
+ */
+describe('advertisedRoutes derives the panel description from the routing table', () => {
+  it('🔴 reports ONE ENTRY PER ROUTE, in registration order', () => {
+    const routes = advertisedRoutes()
+    expect(routes.map((route) => route.id)).toEqual(PROVIDER_ROUTES.map((route) => route.id))
+    // The count is not asserted to a literal: the point is that it tracks the table.
+    expect(routes).toHaveLength(PROVIDER_ROUTES.length)
+  })
+
+  it('🔴 each entry carries that route\'s OWN model, not one shared model', () => {
+    const routes = advertisedRoutes()
+    for (const route of routes) {
+      const source = PROVIDER_ROUTES.find((candidate) => candidate.id === route.id)!
+      expect(route.model.id).toBe(source.model.id)
+      expect(route.model.name).toBe(source.model.name)
+      expect(route.name).toBe(source.name)
+    }
+    // Two routes, two distinct models — this is the very fact the single `model` field destroyed.
+    expect(new Set(routes.map((route) => route.model.id)).size).toBe(routes.length)
+  })
+
+  it('🔴 hands back COPIES, so a display caller cannot edit the routing table', () => {
+    // A mutable alias would let any panel code rewrite `PROVIDER_ROUTES` by accident.
+    const first = advertisedRoutes()[0]!
+    first.model.name = 'tampered'
+    expect(PROVIDER_ROUTES[0]!.model.name).not.toBe('tampered')
+  })
+})
 
 /**
  * 🔴 Owner directive 2026-12-01: 「不需要我额外配置，直接使用供应组里的 opencode go 即可」.

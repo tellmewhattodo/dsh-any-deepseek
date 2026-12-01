@@ -358,6 +358,44 @@ export const PROVIDER_ROUTES: readonly ProviderRoute[] = [
 ]
 
 /**
+ * What one route contributes to the panel's OWN DESCRIPTION of the plugin.
+ *
+ * Deliberately only the picker-visible facts: a route key, the name a user sees next to it, and the
+ * one model behind it. The `serves` predicate and the capability numbers stay behind — the panel has
+ * no business re-deriving them, and shipping them would invite a second copy of the routing rule.
+ */
+export interface AdvertisedRoute {
+  /** Route key, i.e. `GenerateOptions.provider`. */
+  id: string
+  /** The name this route shows up as in the model picker. */
+  name: string
+  /** The one model this route exposes. */
+  model: { id: string; name: string }
+}
+
+/**
+ * The route table as the panel needs it.
+ *
+ * 🔴 **This exists because the panel used to say "one model" in hardcoded prose.** When `any-hy`
+ * was added the prose stayed, so the header of the very page that configures both routes insisted
+ * there was one — and a test pinned the sentence rather than the fact, so nothing went red. The
+ * fix is not a better sentence: it is that the sentence is now DERIVED, so the next route cannot
+ * silently outdate it. Adding a route to {@link PROVIDER_ROUTES} changes what the panel says with
+ * no second edit anywhere.
+ *
+ * ⚠️ Returns copies. A caller must not be able to mutate the routing table by editing what it was
+ * handed for display.
+ * @returns one entry per registered route, in registration order.
+ */
+export function advertisedRoutes(): AdvertisedRoute[] {
+  return PROVIDER_ROUTES.map((route) => ({
+    id: route.id,
+    name: route.name,
+    model: { id: route.model.id, name: route.model.name },
+  }))
+}
+
+/**
  * Whether one route may serve one channel's wire model.
  *
  * 🔴 **This is the only correct way to ask**, and the reason is a capability that must not

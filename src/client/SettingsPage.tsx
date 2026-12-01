@@ -28,7 +28,7 @@ import type { PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import type { InjectFace } from '@deepseek-ai/dsh-client-ui-slots'
 import type { ConfigForm } from '@deepseek-ai/dsh-client-ui-settings/client'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { BalanceResponse, BalanceRow, ChannelRow, ProbeResult, StatsResponse, SupplyState } from './panel-api.js'
+import type { AdvertisedRoute, BalanceResponse, BalanceRow, ChannelRow, ProbeResult, StatsResponse, SupplyState } from './panel-api.js'
 import type { SettingsWire } from './index.js'
 import {
   formatBalance,
@@ -46,7 +46,8 @@ export interface SettingsPageInjected {
   loadChannels: () => Promise<{
     channels: ChannelRow[]
     presets: Array<{ id: string; displayName: string }>
-    model: { id: string; name: string }
+    /** Every registered route; see `ChannelsResponse.routes` for why it is a list. */
+    routes: AdvertisedRoute[]
     /** The supply group's live state; absent on a build that predates the feature. */
     supply?: SupplyState
   }>
@@ -148,7 +149,18 @@ export function SettingsPage(props: SettingsPageProps): React.JSX.Element {
 
   const [rows, setRows] = useState<ChannelRow[]>([])
   const [presets, setPresets] = useState<Array<{ id: string; displayName: string }>>([])
-  const [model, setModel] = useState<{ id: string; name: string }>({ id: '', name: '' })
+  /**
+   * Every registered provider route, as `/channels` reports them.
+   *
+   * 🔴 Derived state, never a hardcoded sentence. The header used to print 「只提供一个模型：…」
+   * from a single `model` field; adding `any-hy` made it false with no signal in either the panel
+   * or the suite. Keeping the list — and rendering from it — means a third route renames the
+   * header by existing.
+   *
+   * ⚠️ Empty is a legitimate state (older node half, or the route did not answer), and it must
+   * render as a visible gap rather than as "one model".
+   */
+  const [advertisedRoutes, setAdvertisedRoutes] = useState<AdvertisedRoute[]>([])
   const [stats, setStats] = useState<StatsResponse | null>(null)
   /**
    * Per-channel balance, keyed by channel id.
@@ -234,7 +246,7 @@ export function SettingsPage(props: SettingsPageProps): React.JSX.Element {
     const [loaded, statsNow] = await Promise.all([loadChannels(), loadStats(group)])
     setRows(loaded.channels)
     setPresets(loaded.presets)
-    setModel(loaded.model)
+    setAdvertisedRoutes(loaded.routes)
     setSupply(loaded.supply)
     setStats(statsNow)
   }, [loadChannels, loadStats, group])
@@ -473,12 +485,61 @@ export function SettingsPage(props: SettingsPageProps): React.JSX.Element {
 
   return (
     <div className="ad-page">
+      {/*
+        🔴 THE WHOLE HEADER IS DERIVED, INCLUDING THE TITLE.
+
+        Written as prose until 2026-12-01, when it read 「本页设置的是 any-deepseek 这一个 provider …
+        它对外只提供一个模型：DeepSeek V4.1 Flash … 不会自动切换」. All three claims had been false
+        for weeks — `any-hy` made the first two so, and the supply group's walk (0.0.34) plus the
+        out-of-credit takeover (0.0.38) made the third so — and they were printed directly above a
+        group box that was at that moment displaying a switch it had performed.
+
+        A test kept it green by asserting the sentence existed. So the durable fix is not better
+        wording: it is that no count is written here at all. The route list comes from `/channels`,
+        which derives it from `PROVIDER_ROUTES`, so a third route renames this header by existing.
+
+        ⚠️ The failover sentence states the two things that actually happen rather than denying
+        switching outright. What is still true — and what the old sentence was reaching for — is
+        that a failure is not SILENTLY routed around: a channel with no credit is the ONLY case
+        that moves to the group, and every other error is reported as itself.
+
+        ⚠️ This note lives OUTSIDE the <header> element on purpose: the tests assert what the header
+        RENDERS, and a quoted sentence in a comment inside it would trip those assertions — which
+        would tempt a future reader to delete the record instead of keeping the fix.
+      */}
       <header className="ad-head">
-        <h2 className="ad-title">Any DeepSeek</h2>
+        <h2 className="ad-title">
+          {advertisedRoutes.length === 0
+            // ⚠️ Neutral on purpose: with no route list there is no honest name to show, and any
+            // specific provider name here would be a hardcoded fact that a future route could
+            // outdate — exactly the defect this header was rewritten to remove.
+            ? 'Provider 路由'
+            : advertisedRoutes.map((route) => route.name).join(' / ')}
+        </h2>
         <p className="ad-intro">
-          本页设置的是 <strong>any-deepseek 这一个 provider</strong>，与 DSH 其它设置无关。
-          它对外只提供一个模型：<span className="ad-mono">{model.name || 'DeepSeek V4.1 Flash'}</span>。
-          下面选中哪个渠道，请求就发到哪个——<strong>不会自动切换</strong>。
+          本页设置的是
+          {advertisedRoutes.length === 0
+            ? '本插件的 provider'
+            : advertisedRoutes.map((route, index) => (
+              <span key={route.id}>
+                {index === 0 ? '' : '、'}
+                <strong>{route.name}</strong>
+              </span>
+            ))}
+          （全部共用下面这一张渠道表），与 DSH 其它设置无关。
+          {advertisedRoutes.length > 0 && (
+            <>
+              {' '}每个 provider 各自只提供一个模型：
+              {advertisedRoutes.map((route, index) => (
+                <span key={route.id}>
+                  {index === 0 ? '' : '、'}
+                  <span className="ad-mono">{route.model.name}</span>
+                </span>
+              ))}。
+            </>
+          )}
+          {' '}渠道失效时不会静默换一家：选的是<b>供应组</b>就按组内优先级顺延，
+          选的是<b>单渠道</b>则只有在它<b>没余额</b>时才自动改由供应组接管 —— 其余错误照实报出。
         </p>
       </header>
 

@@ -34,7 +34,7 @@ import {
   type WebServerLike,
 } from '../src/http.js'
 import type { ResolvedChannel } from '../src/channels.js'
-import { ADVERTISED_MODEL_ID, ADVERTISED_MODEL_NAME } from '../src/presets.js'
+import { ADVERTISED_MODEL_ID, ADVERTISED_MODEL_NAME, advertisedRoutes } from '../src/presets.js'
 import { PROVIDER_NAME } from '../src/adapter.js'
 
 /** One resolved channel for the fixtures. */
@@ -85,8 +85,9 @@ function mount(deps: Partial<RouteDeps> = {}): {
     channels: () => [channel()],
     resolveKey: async () => 'sk-secret-value',
     listPresets: () => [{ id: 'opencode-go', displayName: 'OpenCode Go' }],
-    // Mirrors what `apply` wires: the MODEL name, not the provider name.
-    advertised: () => ({ id: ADVERTISED_MODEL_ID, name: ADVERTISED_MODEL_NAME }),
+    // Mirrors what `apply` wires: EVERY route, not one model name. The panel derives its own
+    // description of the plugin from this list, which is why a single-entry stub would hide drift.
+    advertised: () => advertisedRoutes(),
     describeKey: async () => ({ configured: true, source: 'store' }),
     // Point at a directory that does not exist so the panel's "empty book" branch is exercised
     // without ever touching the real `~/.dsh/any-deepseek` ledger. Tests that need data override it.
@@ -166,24 +167,41 @@ describe('GET /channels', () => {
     const body = response.body as {
       channels: Array<Record<string, unknown>>
       presets: unknown[]
-      model: { id: string }
+      routes: Array<{ model: { id: string } }>
     }
     expect(body.channels).toHaveLength(1)
     expect(body.channels[0]).toMatchObject({ id: 'go', keyConfigured: true })
     // The single promise this route makes: a value never crosses it.
     expect(JSON.stringify(body)).not.toContain('sk-secret-value')
     expect(body.presets).toHaveLength(1)
-    expect(body.model.id).toBe('deepseek-v4.1-flash')
+    expect(body.routes[0]?.model.id).toBe('deepseek-v4.1-flash')
   })
 
-  it('reports the MODEL name, not the provider name', async () => {
-    // The panel prints this inside "一个模型（…）". Handing it the provider name there read as
-    // a copy-paste slip on screen ("一个模型（Any DeepSeek）").
+  it('🔴 reports EVERY route, so the panel cannot be told there is only one', async () => {
+    // The defect this replaces: the route answered `model: {id, name}` — one model, always. Once
+    // `any-hy` shipped, the panel's header (「只提供一个模型」) was describing a plugin that no
+    // longer existed, and the wire format could not have said otherwise. A list is the only shape
+    // that can stay true as routes are added.
     const { call } = mount()
     const response = await call(`${ROUTE_PREFIX}/channels`)
-    const model = (response.body as { model: { id: string; name: string } }).model
-    expect(model.name).not.toBe(PROVIDER_NAME)
-    expect(model.name).toBe(ADVERTISED_MODEL_NAME)
+    const routes = (response.body as { routes: Array<{ id: string; name: string; model: { id: string; name: string } }> }).routes
+
+    // Derived from the routing table, not from a fixture: if a route is added, this grows.
+    expect(routes).toHaveLength(advertisedRoutes().length)
+    expect(routes.length).toBeGreaterThan(1)
+    // Both routes are named, and each carries its OWN model — the fact the single field destroyed.
+    expect(routes.map((route) => route.id)).toEqual(['any-deepseek', 'any-hy'])
+    expect(new Set(routes.map((route) => route.model.name)).size).toBe(routes.length)
+    // The PROVIDER name is never handed over as if it were the model name (the 2026-10 paste-up).
+    for (const route of routes) expect(route.model.name).not.toBe(PROVIDER_NAME)
+  })
+
+  it('🔴 the payload no longer carries the single-model `model` field', async () => {
+    // Renamed rather than widened in place: a client still reading `model` would keep rendering
+    // the old sentence. A missing key is a visible gap; a stale key is a confident lie.
+    const { call } = mount()
+    const response = await call(`${ROUTE_PREFIX}/channels`)
+    expect('model' in (response.body as Record<string, unknown>)).toBe(false)
   })
 
   it('🔴 carries the live `current` so the sidebar can name the active provider', async () => {
