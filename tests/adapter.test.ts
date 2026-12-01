@@ -295,6 +295,16 @@ describe('listModels — the provider catalog', () => {
     // And the images capability travels with the route, not globally.
     expect(hy?.inputModalities).toContain('image')
   })
+
+  it('🔴 providerInfo names the ROUTE, so Any Hy is not labelled Any DeepSeek', async () => {
+    // With one route this could be a constant; with two, returning the plugin's first name
+    // unconditionally would show "Any DeepSeek" beside the Hy4 model in every provider selector.
+    const adapter = adapterWith()
+    expect(String(adapter.providerInfo('any-deepseek').name)).toBe('Any DeepSeek')
+    expect(String(adapter.providerInfo('any-hy').name)).toBe('Any Hy')
+    // An id we do not recognise (an old saved selection) still gets a non-empty name.
+    expect(String(adapter.providerInfo('any-legacy').name)).toBe('Any DeepSeek')
+  })
 })
 
 describe('resolveModel — reasoning metadata', () => {

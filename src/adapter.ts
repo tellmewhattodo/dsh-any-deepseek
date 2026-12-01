@@ -874,7 +874,15 @@ export class AnyDeepSeekAdapter extends LlmAdapter {
   }
 
   override providerInfo(provider: string): LlmProviderInfo {
-    return { id: provider, name: PROVIDER_NAME }
+    /**
+     * 🔴 The name comes from the ROUTE, not from this plugin's first route.
+     *
+     * Returning `PROVIDER_NAME` unconditionally was correct while there was one route. With two,
+     * it would label `any-hy` as "Any DeepSeek" in every provider selector — the user would pick
+     * Hy4 Flash and see DeepSeek's name on it. Falls back to the plugin name for an id we do not
+     * recognise (an old saved selection), so the answer is never blank.
+     */
+    return { id: provider, name: providerRoute(provider)?.name ?? PROVIDER_NAME }
   }
 
   /**
