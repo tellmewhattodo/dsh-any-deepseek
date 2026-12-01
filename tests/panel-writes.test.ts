@@ -736,6 +736,18 @@ describe('面板文案 (EAP rewrite, owner 2026-10-23)', () => {
     expect(header).not.toContain('不会切换')
   })
 
+  it('🔴 a node half that predates `routes` must not blank the whole panel', () => {
+    // The two halves update on DIFFERENT clocks: the client bundle refreshes with the browser, the
+    // node half only on a host restart. So after installing but BEFORE restarting, the new panel
+    // talks to the old `/channels`, which answers `model` and has no `routes`.
+    //
+    // 🔴 This is not hypothetical: 0.0.45 renamed the field, and the window between `install-host`
+    // and `restart-web` is exactly that shape. Without a guard `advertisedRoutes.length` throws and
+    // the entire settings page disappears — an ornament taking down the main function (decision 79).
+    const page = pageSource()
+    expect(page).toContain('setAdvertisedRoutes(loaded.routes ?? [])')
+  })
+
   it('names the exact config key where the secret lands', () => {
     // "Stored securely" is not a fact a reader can verify; a path is.
     expect(pageSource()).toContain('channels.&lt;id&gt;.apiKey')

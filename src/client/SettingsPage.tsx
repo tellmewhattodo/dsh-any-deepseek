@@ -246,7 +246,18 @@ export function SettingsPage(props: SettingsPageProps): React.JSX.Element {
     const [loaded, statsNow] = await Promise.all([loadChannels(), loadStats(group)])
     setRows(loaded.channels)
     setPresets(loaded.presets)
-    setAdvertisedRoutes(loaded.routes)
+    /**
+     * 🔴 `?? []` is LOAD-BEARING, not defensive habit (decision 79: a decorative field must never
+     * be able to take down the main function).
+     *
+     * The two halves update on DIFFERENT clocks: the client bundle refreshes with the browser, the
+     * node half only on a host restart. So there is a real window — the one this very release was
+     * installed in — where the NEW panel talks to the OLD node half, which answers `model` and has
+     * no `routes` at all. Without this guard `advertisedRoutes` becomes `undefined` and the next
+     * `advertisedRoutes.length` throws, blanking the entire settings page over a header sentence.
+     * An empty list renders the neutral title and the "no route list" branch instead.
+     */
+    setAdvertisedRoutes(loaded.routes ?? [])
     setSupply(loaded.supply)
     setStats(statsNow)
   }, [loadChannels, loadStats, group])
