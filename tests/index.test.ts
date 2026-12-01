@@ -27,7 +27,7 @@ import { apply, inject, ledgerDirectory, name, Config, DEFAULT_LEDGER_DIR } from
 import type { PluginConfigValue } from '../src/config.js'
 import { unwrap } from '../src/config.js'
 import { PROVIDER_ID, PROVIDER_NAME } from '../src/adapter.js'
-import { ADVERTISED_MODEL_ID } from '../src/presets.js'
+import { ADVERTISED_MODEL_ID, PROVIDER_ROUTES } from '../src/presets.js'
 
 /** Captured calls on the fake host. */
 interface Spy {
@@ -103,7 +103,7 @@ function fakeContext(
 }
 
 /** Minimal harness request for the stream path (the only place a key is read). */
-function request(): {
+function request(overrides: { provider?: string; model?: string } = {}): {
   provider: string
   model: string
   messages: Array<{ role: 'user'; content: Array<{ type: 'text'; text: string }> }>
@@ -112,6 +112,7 @@ function request(): {
     provider: PROVIDER_ID,
     model: ADVERTISED_MODEL_ID,
     messages: [{ role: 'user', content: [{ type: 'text', text: 'ping' }] }],
+    ...overrides,
   }
 }
 
@@ -172,25 +173,33 @@ describe('assembly identity', () => {
   })
 })
 
-describe('provider registration', () => {
-  it('registers exactly one provider id with the adapter', () => {
+describe('provider registration', () => {  it('registers every route with the adapter, in ONE call', () => {
     const { ctx, spy } = fakeContext()
     apply(ctx, config())
 
+    // 🔴 One registration CALL carrying all route ids, not one call per route (owner 2026-12-01:
+    // 「多注册一个provider，叫 Any Hy」). The host's signature takes an array
+    // (`registerAdapter(providers: string[], adapter)`), so a single adapter instance serves both
+    // routes and `stream()` filters channels by `options.provider`. Two calls would create two
+    // instances over one configuration document — two places that can disagree about `current`.
     expect(spy.adapters).toHaveLength(1)
-    // One route is the product promise: the picker must not grow a second entry.
-    expect(spy.adapters[0]?.providers).toEqual([PROVIDER_ID])
+    expect(spy.adapters[0]?.providers).toEqual(PROVIDER_ROUTES.map((route) => route.id))
     expect(spy.adapters[0]?.adapter).toBeDefined()
   })
 
-  it('also registers a configurable-provider directory entry', () => {
+  it('also registers a configurable-provider directory entry per route', () => {
     // Without this the model is selectable but has no address on the official Models page —
     // the documented limitation of routes that skip the directory.
     const { ctx, spy } = fakeContext()
     apply(ctx, config())
 
-    expect(spy.configurable).toHaveLength(1)
+    expect(spy.configurable).toHaveLength(PROVIDER_ROUTES.length)
     expect(spy.configurable[0]).toMatchObject({ provider: PROVIDER_ID, displayName: PROVIDER_NAME })
+    // Both routes point at the SAME settings namespace: they are two views of one channel table,
+    // not two configurations. A second namespace would need a second `current`.
+    for (const entry of spy.configurable as Array<{ settingsNs: string }>) {
+      expect(entry.settingsNs).toBe('dsh-any-deepseek')
+    }
   })
 
   it('degrades instead of throwing when the llm service is absent', () => {
@@ -198,6 +207,79 @@ describe('provider registration', () => {
     // A composition without `llm` is a wiring error, not a crash: throwing here would take the
     // whole profile down over one plugin.
     expect(() => apply(ctx, config())).not.toThrow()
+  })
+})
+
+describe('routing by provider route', () => {
+  /**
+   * Two channels, one per route, and the SAME `current` — the situation the owner will be in after
+   * adding a Hy4 channel: the picker offers `Any Hy`, and `current` still names one channel.
+   *
+   * 🔴 The assertion is on which channel the request actually touched, read from the failure the
+   * stream reports. `MISSING_CREDENTIAL` names the channel in its message, so it is a cheap
+   * observable that requires no transport. A transport stub would be more realistic, but it would
+   * also be the thing under test — the routing decision happens before any HTTP.
+   */
+  const twoRoutes = (): PluginConfigValue => config({
+    channels: {
+      // No keys on purpose: the request then fails per-channel BEFORE any network call, and the
+      // message names exactly which channel the router chose.
+      ds: { label: 'DS relay', model: 'deepseek-v4.1-flash', baseURL: 'https://ds.example/v1' },
+      hy: { label: 'Hy relay', model: 'hy4-flash', baseURL: 'https://hy.example/v1' },
+    } as never,
+    // `current` points at the DeepSeek channel — the interesting case, because the Hy4 route must
+    // NOT serve it just because it is selected.
+    current: 'ds',
+    usage: { enabled: false },
+  })
+
+  /** Drive one stream and return the failure message the harness would show. */
+  const failureOf = async (cfg: PluginConfigValue, req: ReturnType<typeof request>): Promise<string> => {
+    const { ctx, spy } = fakeContext({ keyValue: undefined })
+    apply(ctx, cfg)
+    const adapter = spy.adapters[0]?.adapter as { stream: (o: unknown) => AsyncIterable<unknown> }
+    const chunks: Array<{ reason?: { failure?: { message?: string } } }> = []
+    for await (const chunk of adapter.stream(req)) chunks.push(chunk as never)
+    return chunks.at(-1)?.reason?.failure?.message ?? ''
+  }
+
+  it('🔴 the any-hy route never serves a channel whose model is DeepSeek', async () => {
+    // Without the route filter this request would reach `ds` — same `current`, and the picker's
+    // choice would have changed nothing but the title in the composer.
+    //
+    // 🔴 The observable is the failure TEXT, and it names channel IDS (`ds`/`hy`), not labels.
+    // That is why the assertion is on ids: an earlier version of this test looked for the label and
+    // failed while the behaviour was already correct — the judge was wrong, not the code (decision 50).
+    const message = await failureOf(twoRoutes(), request({ provider: 'any-hy', model: 'deepseek-hy4-flash' }))
+    // `current` names `ds`, which this route cannot serve ⇒ the router says so and lists what it CAN
+    // serve. `available: hy` is the proof that filtering happened: unfiltered, `ds` would be found.
+    expect(message).toContain('available: hy')
+    expect(message).not.toContain('available: ds')
+  })
+
+  it('🔴 the any-deepseek route still serves the DeepSeek channel', async () => {
+    // The mirror image, and the reason the filter cannot be "everything goes to any-hy": the
+    // pre-existing route must keep behaving exactly as it did.
+    const message = await failureOf(twoRoutes(), request())
+    expect(message).toContain('"ds"')
+    expect(message).not.toContain('"hy"')
+  })
+
+  it('🔴 a route with no eligible channel explains itself instead of serving another model', async () => {
+    // Only a DeepSeek channel exists; the caller picked Any Hy. Answering with the DeepSeek channel
+    // would be a silent model substitution — the exact failure this route axis exists to prevent.
+    const cfg = config({ current: 'go', usage: { enabled: false } })
+    const message = await failureOf(cfg, request({ provider: 'any-hy', model: 'deepseek-hy4-flash' }))
+    expect(message).toContain('Any Hy')
+    expect(message).not.toContain('"go"')
+  })
+
+  it('🔴 an unknown provider id falls back to unfiltered routing (no regression)', async () => {
+    // A saved selection naming a route we no longer register must still work rather than fail
+    // closed: the host resolves the provider string, so an old id is a real possibility after a
+    // rename. Falling back keeps that request working instead of taking it offline.
+    const message = await failureOf(twoRoutes(), request({ provider: 'any-legacy', model: 'whatever' }))
+    expect(message).toContain('"ds"')
   })
 })
 
@@ -318,14 +400,14 @@ describe('ledger directory', () => {
 })
 
 describe('model catalogue', () => {
-  it('advertises the single model', async () => {
+  it('advertises one model per route', async () => {
     const { ctx, spy } = fakeContext({ keyValue: 'sk-live', describe: { configured: true } })
     apply(ctx, config())
 
     const adapter = spy.adapters[0]?.adapter as { listModels: (p: string) => Promise<unknown[]> }
     const models = await adapter.listModels(PROVIDER_ID)
-    // One model, not one per channel: that is the whole reason this plugin exists.
-    expect(models).toHaveLength(1)
+    // One model per ROUTE, not one per channel: that is the whole reason this plugin exists.
+    expect(models).toHaveLength(PROVIDER_ROUTES.length)
     expect(models[0]).toMatchObject({ id: ADVERTISED_MODEL_ID })
   })
 
@@ -341,7 +423,7 @@ describe('model catalogue', () => {
 
     const adapter = spy.adapters[0]?.adapter as { listModels: (p: string) => Promise<unknown[]> }
     const models = await adapter.listModels(PROVIDER_ID)
-    expect(models).toHaveLength(1)
+    expect(models).toHaveLength(PROVIDER_ROUTES.length)
     expect(models[0]).toMatchObject({ id: ADVERTISED_MODEL_ID })
   })
 })

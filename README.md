@@ -56,7 +56,11 @@ dsh plugin --profile web add dsh-any-deepseek
 **渠道 id** 会自动填好（可以改，只是配置里的键名）。**显示名**留空的话用规格的默认名 ——
 同一家开两个号时，填上「主号」「备号」之类会好认。
 
-内置规格：DeepSeek Official、OpenCode Go、Ollama Cloud、Open Design、CommandCode、Tencent TokenHub
+内置规格：DeepSeek Official、OpenCode Go、OpenCode Go · Hy4 Flash、Ollama Cloud、Open Design、CommandCode、Tencent TokenHub
+
+**两个 provider**：`Any DeepSeek`（DeepSeek V4.1 Flash）与 `Any Hy`（Hy4 Flash）。
+它们共用同一张渠道表与同一个 `current`，区别只在"谁能服务这个模型"——
+选中 `Any Hy` 时，只有模型写 `hy4-flash` 的渠道会被路由到。
 （这些名字与下拉框里显示的完全一致）。
 要接别家，见 [接一个新渠道](#接一个新渠道)。
 

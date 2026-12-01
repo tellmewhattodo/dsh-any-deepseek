@@ -8,6 +8,78 @@
 > （每个 release 提交对应那一版的内容）。正文本身未丢失，只是被并入了上方标题。
 > 工具已修（改为插入 + 集合包含判据），**但历史边界不予臆造回填** —— 猜一个边界比缺一个边界更坏。
 
+## v0.0.41
+
+### 新能力：第二个 provider `Any Hy`（Hy4 Flash）＋ 所有模型默认思考强度 `high`
+
+owner 两条需求（2026-12-01，逐字）：
+「我想给AnyDeepseek增加Hy4 flash这个模型；目前只有opencode go 提供这个模型」
+「同时改进下， 我们提供的模型默认的思考强度都是high」
+
+#### 一、为什么是「加一个 provider」而不是「加一个模型条目」
+
+owner 判断：「我觉得我们多注册一个provider ，叫Any Hy好像就行了」。这个方向是对的，而且有实测依据：
+
+🔴 **选择器里的模型 id 从来不进路由。** `stream()` 只按 `current` 选渠道，`buildPiModel()` 用
+**渠道自己的** `model` 覆盖出去；`options.model` 除了回显什么都不读。所以在同一个 provider 的
+模型列表里加第二条，是一个**改了不生效的控件** —— 用户选了 "Hy4 flash"，请求仍旧按渠道的拼写
+发出去，界面上只多一个名字。
+
+而 `GenerateOptions.provider` **是**每请求可达的（`dsh-llm/lib/types/types.d.ts:508`），所以按
+provider 过滤渠道才让这个选择变成真的。宿主本来就把这条缝留着：
+`registerAdapter(providers: string[], adapter)` 收的是**数组**（`types/index.d.ts:262`），
+一个 adapter 实例服务两条路由。
+
+| 路由 | 模型 | 服务谁 |
+|---|---|---|
+| `any-deepseek` | DeepSeek V4.1 Flash | 模型拼写 = `deepseek-v4.1-flash` 的渠道，**外加所有别的路由不认领的**（见下） |
+| `any-hy` | Hy4 Flash | 模型拼写 = `hy4-flash` 的渠道 |
+
+⚠️ **两条路由共用同一张渠道表与同一个 `current`** —— 它们是同一份配置的两个视图，不是两份配置。
+所以 `current` 仍然只有一个含义：「哪个渠道是活的」。路由只能**排除**渠道，不能越过用户去选一个。
+
+#### 二、`hy4-flash` 的规格是现场取的，不是照抄的
+
+`GET https://opencode.ai/inference/go/v1/models`（无 key 即可读）。全文与产地：
+`docs/hy4-flash-model-facts.md`。三条会决定实现的事实：
+
+1. **id 就是 `hy4-flash`。** 同一份清单里还有 `hy4` 与 `hy4-preview` 两个近亲，拼错不会本地失败。
+2. 🔴 **思考档位只有 `none` / `high` 两档**。照抄 DeepSeek 的 `{low,medium,high,max}` 会把
+   `low`/`medium`/`max` 摆进选择器，而上游一个都不收 —— 和「藏起它支持的档位」是同一类缺陷。
+3. **输入含图片**（jpeg/png/webp/gif），1M 上下文 / 64k 输出。
+
+⚠️ **未验**：`hy4-flash` 在 `zen/go/v1` 前缀下能否推理。两个前缀都能**列出**这个模型，但
+「列得出」≠「推理可用」。我不用一次真实生产调用去换这个答案，如实记在 facts 文件里。
+
+#### 三、默认 `high` 走的是宿主的默认槽，不是改写请求
+
+`LlmModelReasoningInfo.defaultEffort`（`types.d.ts:374`），宿主自己算
+`const effective = requested ?? reasoning.defaultEffort`（`dsh-llm/lib/index.js:2198`）。
+
+⇒ 声明 `high` 就够了，而且**显式选择仍然赢**：一个已经指明了档位的请求，字节和改动前一样。
+这不是「我们施加的偏好」，是「没人问的时候宿主替我们填」。
+
+⚠️ 这个默认值必须真在该路由的档位表里：宿主对未知默认值**直接拒绝**
+（`INVALID_MODEL_REASONING`，`index.js:2160`），那会让整条路由下线而不是降级。
+所以 `resolveModel` 里有一道 `efforts.includes(...)` 的守卫，用例正反都钉住。
+
+#### 四、一个差点引入的回归
+
+按路由严格过滤，会把**全自定义渠道**打死 —— 用户手写一条 `model: 'm'` 的渠道一直是能用的。
+`routeServes()` 因此让 `any-deepseek` 兼任 fallback：认领「别的路由都不要的」模型。
+判据是一条既有用例（`still resolves a legacy reference name through the seam`）：
+把 fallback 去掉 ⇒ **精确红 1 条**。
+
+#### 负控制（各自精确红）
+
+| 把什么改坏 | 结果 |
+|---|---|
+| `any-deepseek` 的 `defaultEffort` 改成 `medium` | **红 1 条**（「every route declares high」） |
+| `any-hy` 的 `serves` 放宽到也认 DeepSeek | **红 2 条**（路由隔离两条） |
+| `routeServes` 去掉 fallback 分支 | **红 1 条**（自定义渠道那条回归判据） |
+
+每次改回后 **428 用例 ✓**。typecheck 双半 ✓。node half 变了 ⇒ **需重启宿主**。
+
 ## v0.0.40
 
 ### 修正分类：OpenCode Go 的 429 订阅额度耗尽 → `QUOTA`，不再是可重试的 `RATE_LIMIT`

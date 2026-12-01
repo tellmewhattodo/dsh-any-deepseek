@@ -54,13 +54,19 @@ import { openAICompletionsApi } from '@earendil-works/pi-ai/api/openai-completio
 import { openAIResponsesApi } from '@earendil-works/pi-ai/api/openai-responses.lazy'
 import { anthropicMessagesApi } from '@earendil-works/pi-ai/api/anthropic-messages.lazy'
 
-import { ADVERTISED_MODEL_ID, ADVERTISED_MODEL_NAME, CLIENT_USER_AGENT, OPENCODE_SESSION_FALLBACK, OPENCODE_SESSION_HEADER, V41_FLASH_CAPS, type ChannelApi, type ChannelModality } from './presets.js'
+import { ADVERTISED_MODEL_ID, ADVERTISED_MODEL_NAME, CLIENT_USER_AGENT, OPENCODE_SESSION_FALLBACK, OPENCODE_SESSION_HEADER, PROVIDER_ROUTES, V41_FLASH_CAPS, providerRoute, routeForChannel, routeServes, type ChannelApi, type ChannelModality } from './presets.js'
 import type { ResolvedChannel } from './channels.js'
 import { groupMembers, selectChannel, type RouteFailure } from './route.js'
 import { SupplyStatus, canFallBackToGroup, canSwitchAttempt, orderWithCooldowns, shouldCoolDown, type QuotaCooldown } from './failover.js'
 import type { LedgerEntry } from './usage-ledger.js'
 
-/** The single provider route this plugin owns. */
+/**
+ * The provider route this plugin owns.
+ *
+ * Kept exported because existing saved model selections and `agent-default-model` name it, so it
+ * must remain stable. It is now the FIRST of {@link PROVIDER_ROUTES}, not the only one — see
+ * `presets.ts` for why a second model became a second provider.
+ */
 export const PROVIDER_ID = 'any-deepseek'
 
 /** Display name for the route in provider selectors. */
@@ -144,7 +150,7 @@ export const PROVIDER_RETRY_POLICY: ResolvedRetryPolicy = Object.freeze({
 /**
  * The reasoning levels in force for one channel.
  *
- * 🔴 **A channel that says nothing inherits the model's table, and that is the whole fix for the
+ * 🔴 **A channel that says nothing inherits its ROUTE's table, and that is the whole fix for the
  * missing thinking control.**
  *
  * The old code read `channel.reasoningEfforts` alone. That value only existed once a channel
@@ -155,6 +161,11 @@ export const PROVIDER_RETRY_POLICY: ResolvedRetryPolicy = Object.freeze({
  * An empty map counts as silence, not as "explicitly unsupported": `z.dict()` produces `{}` when
  * the panel writes the field, and treating that as a negative capability is how the picker broke
  * with `INVALID_MODEL_REASONING` in the first place.
+ *
+ * ⚠️ **The fallback is the ROUTE's table, not DeepSeek's.** Hy4 Flash accepts `none`/`high` only;
+ * inheriting the DeepSeek table for it would offer `medium` to a caller whose upstream refuses it.
+ * The route is derived from the channel's wire model id, so this holds even for a custom channel
+ * that names no preset.
  * @param channel - the selected channel, when there is one.
  * @returns the levels to advertise and to send, keyed by level name.
  */
@@ -163,7 +174,7 @@ export function effectiveReasoningEfforts(
 ): Record<string, string | null> {
   const declared = channel?.reasoningEfforts
   if (declared !== undefined && Object.keys(declared).length > 0) return declared
-  return V41_FLASH_CAPS.reasoningEfforts
+  return routeForChannel(channel ?? {}).caps.reasoningEfforts
 }
 
 
@@ -902,10 +913,23 @@ export class AnyDeepSeekAdapter extends LlmAdapter {
     const selected = this.selected()
     const first = this.deps.channels()[0]
     const label = selected?.label ?? first?.label
-    return [{
-      provider: PROVIDER_ID,
-      id: ADVERTISED_MODEL_ID,
-      name: ADVERTISED_MODEL_NAME,
+    /**
+     * 🔴 One entry per ROUTE, each describing the model THAT ROUTE serves.
+     *
+     * The catalog is asked per provider (`listModels(provider)`), but the host's wording is
+     * "discover models advertised by one registered provider" and the answer is allowed to be
+     * advisory. Since each of our routes serves exactly one model, returning all of them here keeps
+     * the picker complete even when the host asks once — and returning them ALWAYS, never filtered
+     * by which channels happen to exist, is decision 26 (a provider that vanishes when
+     * unconfigured looks exactly like one that is not installed).
+     *
+     * ⚠️ `inputModalities` is per route, not global: Hy4 Flash and DeepSeek V4.1 Flash agree today,
+     * but a route-level table is the only shape that stays true if they ever diverge.
+     */
+    return PROVIDER_ROUTES.map((route) => ({
+      provider: route.id,
+      id: route.model.id,
+      name: route.model.name,
       // Naming the route is useful when one exists; with no channel configured the honest
       // description says so instead of inventing a relay.
       description: label === undefined ? 'no channel configured yet' : `via ${label}`,
@@ -913,12 +937,22 @@ export class AnyDeepSeekAdapter extends LlmAdapter {
       // the catalog builds the picker from `listModels()`, and dispatch reads the model info
       // resolved per call — so omitting it from either half makes the two answers disagree about
       // whether this model can see images.
-      inputModalities: [...MODEL_INPUT_MODALITIES],
-    }]
+      inputModalities: [...route.caps.input],
+    }))
   }
 
   override async resolveModel(provider: string, model: string, _signal?: AbortSignal): Promise<LlmResolvedModelInfo> {
-    const channel = this.selected()
+    const channel = this.selectedFor(provider)
+    /**
+     * 🔴 The route the CALLER asked for decides the capability table, not the channel that happens
+     * to be live. `provider` is the route the harness will dispatch to, so answering from any
+     * other route's table would describe a model the request is not going to use.
+     *
+     * Falls back to the first route for an unrecognised provider id so an older saved selection
+     * still resolves instead of throwing — the host turns a resolve failure into a model that
+     * cannot be selected at all, which is worse than a slightly wrong capability number.
+     */
+    const route = providerRoute(provider) ?? PROVIDER_ROUTES[0]!
     // 🔴 `reasoning` must be OMITTED, never sent as `{ efforts: [] }`.
     //
     // The host treats an empty effort list as malformed, not as "no reasoning support":
@@ -941,17 +975,34 @@ export class AnyDeepSeekAdapter extends LlmAdapter {
     const efforts = Object.entries(effectiveReasoningEfforts(channel))
       .filter(([, wire]) => wire !== null)
       .map(([id]) => id)
+    /**
+     * 🔴 `defaultEffort` is the whole of the owner's 「默认的思考强度都是 high」 requirement.
+     *
+     * The host fills it in only when the caller named no effort
+     * (`const effective = requested ?? reasoning.defaultEffort`, `dsh-llm/lib/index.js:2198`), so
+     * an explicit choice still wins untouched. Declaring `high` is therefore a DEFAULT, not an
+     * override: no request that already names an effort changes shape.
+     *
+     * ⚠️ Emitted ONLY when the level is actually offered by this route. The host rejects an
+     * unknown default outright with `INVALID_MODEL_REASONING` (`index.js:2160`) and that takes the
+     * whole route offline — so a route whose table lacks `high` must not claim it. This is why the
+     * guard is `efforts.includes(...)` rather than a bare spread.
+     */
+    const wantsDefault = route.defaultEffort
+    const defaultEffort = wantsDefault !== undefined && efforts.includes(wantsDefault)
+      ? { defaultEffort: ReasoningEffortId(wantsDefault) }
+      : {}
     const reasoning = efforts.length === 0
       ? {}
-      : { reasoning: { efforts: efforts.map((id) => ({ id: ReasoningEffortId(id), name: id })) } }
+      : { reasoning: { efforts: efforts.map((id) => ({ id: ReasoningEffortId(id), name: id })), ...defaultEffort } }
     return {
       provider,
       id: model,
-      name: ADVERTISED_MODEL_NAME,
+      name: route.model.name,
       description: channel === undefined ? undefined : `via ${channel.label}`,
-      context: { contextWindow: channel?.contextWindow ?? 1_000_000 },
-      defaultMaxTokens: channel?.maxTokens,
-      inputModalities: [...MODEL_INPUT_MODALITIES],
+      context: { contextWindow: channel?.contextWindow ?? route.caps.contextWindow },
+      defaultMaxTokens: channel?.maxTokens ?? route.caps.maxTokens,
+      inputModalities: [...route.caps.input],
       ...reasoning,
     }
   }
@@ -998,9 +1049,32 @@ export class AnyDeepSeekAdapter extends LlmAdapter {
     // Bind the display-only readings to this member list before anything reads them, so a stale
     // name from a previous list cannot appear in the panel mid-request.
     supply.status.bind(supply.members)
-    const selection = selectChannel(this.deps.channels(), this.deps.current(), supply.members)
+    /**
+     * 🔴 **Filter by the route the caller dispatched to — this is what makes a second provider a
+     * real choice.** `options.provider` is the registered route the harness picked
+     * (`dsh-llm/lib/types/types.d.ts:508`), so `any-hy` narrows the eligible channels to those
+     * whose wire model is Hy4 Flash. Without this line the picker would change a title and route
+     * exactly the same requests, which is the defect class this repo keeps paying for: a control
+     * that reports a choice it never applies.
+     *
+     * ⚠️ Filtering happens BEFORE selection, so `current` keeps its single meaning ("which
+     * channel is live") and a route can only exclude channels, never elect one behind the user's
+     * back. When nothing eligible remains the failure names the situation rather than silently
+     * serving a different model.
+     */
+    const route = providerRoute(options.provider)
+    const eligible = route === undefined
+      ? this.deps.channels()
+      : this.deps.channels().filter((channel) => routeServes(route, channel))
+    const selection = selectChannel(eligible, this.deps.current(), supply.members)
     if (!selection.ok) {
-      yield failureChunk(selection.failure)
+      yield failureChunk(route !== undefined && eligible.length === 0
+        ? {
+          code: 'NO_CHANNELS',
+          detail: `no channel serves the "${route.name}" route; add a channel whose model is `
+            + `${route.model.id === undefined ? route.model.name : route.model.id} in Settings → Any DeepSeek`,
+        }
+        : selection.failure)
       return
     }
 
@@ -1043,12 +1117,19 @@ export class AnyDeepSeekAdapter extends LlmAdapter {
      * ⚠️ The failed channel is excluded. It is `current`, so a user may well have put it in the
      * group too; re-attempting it immediately would spend a guaranteed second refusal on the same
      * dead account, which is not "供应不中断", it is a loop.
+     *
+     * 🔴 **Filtered by ROUTE as well** (same reason as the head selection). A group may legitimately
+     * mix models — the user's priority order is about accounts, not about models — so without this
+     * an `any-hy` request that fell back would continue onto a DeepSeek channel and answer with a
+     * different model than the one the caller selected. The safety net exists to keep TOKENS
+     * flowing, not to silently swap the model.
      */
     const groupFallback: readonly ResolvedChannel[] = fromGroup
       ? []
       : orderWithCooldowns(
         groupMembers(this.deps.channels(), supply.members).ordered
-          .filter((channel) => channel.id !== head.id),
+          .filter((channel) => channel.id !== head.id)
+          .filter((channel) => route === undefined || routeServes(route, channel)),
         cooling,
       ).walk
 
@@ -1271,6 +1352,42 @@ export class AnyDeepSeekAdapter extends LlmAdapter {
     const supply = this.deps.supply()
     const selection = selectChannel(this.deps.channels(), this.deps.current(), supply.members)
     return selection.ok ? selection.channel : undefined
+  }
+
+  /**
+   * The channel that will serve the next request **for one provider route**.
+   *
+   * 🔴 This is what makes the second provider a real axis instead of a label. Without the filter,
+   * selecting `any-hy` in the model picker would still route to whatever channel `current` names —
+   * so the user's choice would change the composer's title and nothing else.
+   *
+   * ## Why filtering, rather than a second `current`
+   *
+   * `current` answers "which channel is live" and stays the single source of truth for that. A
+   * provider route only narrows the SET of channels eligible to answer it. That keeps one axis:
+   * adding a route can never put two settings into contradiction, and removing every route-eligible
+   * channel is a visible failure (`CHANNEL_UNKNOWN` naming the available ids) rather than a silent
+   * fallback to a channel serving a different model.
+   *
+   * @param provider - the route key the harness is dispatching to.
+   * @returns the selected channel when it serves this route; otherwise the first channel that does.
+   */
+  private selectedFor(provider: string): ResolvedChannel | undefined {
+    const route = providerRoute(provider)
+    if (route === undefined) return this.selected()
+    const eligible = this.deps.channels().filter((channel) => routeServes(route, channel))
+    if (eligible.length === 0) return undefined
+    const supply = this.deps.supply()
+    const selection = selectChannel(eligible, this.deps.current(), supply.members)
+    /**
+     * ⚠️ The configured selection may name a channel that serves a DIFFERENT route (the user is on
+     * `any-deepseek` with `current` pointing at a DeepSeek channel, then switches the picker to
+     * `any-hy`). In that case `selectChannel` fails with `CHANNEL_UNKNOWN` — correct for routing a
+     * request, but wrong for reading metadata, where a fallback tells the composer what this route
+     * can actually do. So metadata falls back to the first eligible channel.
+     */
+    if (selection.ok) return selection.channel
+    return eligible[0]
   }
 }
 

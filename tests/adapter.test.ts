@@ -14,7 +14,7 @@ import {
   toTokenUsage,
   type AdapterDeps,
 } from '../src/adapter.js'
-import { ADVERTISED_MODEL_ID, OPENCODE_SESSION_FALLBACK } from '../src/presets.js'
+import { ADVERTISED_MODEL_ID, HY4_FLASH_CAPS, OPENCODE_SESSION_FALLBACK, PROVIDER_ROUTES } from '../src/presets.js'
 import { SupplyStatus, QuotaCooldown } from '../src/failover.js'
 import type { ResolvedChannel } from '../src/channels.js'
 import type { LedgerEntry } from '../src/usage-ledger.js'
@@ -254,10 +254,13 @@ describe('listModels — the provider catalog', () => {
     ...overrides,
   })
 
-  it('advertises exactly one model under the any-deepseek provider', async () => {
+  it('advertises one model per route, and the DeepSeek route is among them', async () => {
     const models = await adapterWith().listModels(PROVIDER_ID)
-    expect(models).toHaveLength(1)
+    // 🔴 Two routes now, one model each (owner 2026-12-01: add Hy4 Flash as a second provider).
+    // The count is not the point — that each route advertises EXACTLY its own model is.
+    expect(models).toHaveLength(PROVIDER_ROUTES.length)
     expect(models[0]).toMatchObject({ provider: PROVIDER_ID, id: ADVERTISED_MODEL_ID })
+    expect(models.find((model) => model.provider === 'any-hy')).toMatchObject({ id: 'deepseek-hy4-flash' })
   })
 
   it('🔴 keeps the model visible when the channel has NO key', async () => {
@@ -265,13 +268,13 @@ describe('listModels — the provider catalog', () => {
     // empty whenever no key resolved, so the model picker showed nothing even though the adapter
     // was registered. Credentials must not decide identity.
     const models = await adapterWith({ resolveKey: async () => undefined }).listModels(PROVIDER_ID)
-    expect(models).toHaveLength(1)
+    expect(models).toHaveLength(PROVIDER_ROUTES.length)
     expect(models[0]?.id).toBe(ADVERTISED_MODEL_ID)
   })
 
   it('🔴 keeps the model visible when NO channel is configured at all', async () => {
     const models = await adapterWith({ channels: () => [], current: () => undefined }).listModels(PROVIDER_ID)
-    expect(models).toHaveLength(1)
+    expect(models).toHaveLength(PROVIDER_ROUTES.length)
     // No channel ⇒ say so rather than inventing a relay name.
     expect(models[0]?.description).toContain('no channel')
   })
@@ -279,6 +282,18 @@ describe('listModels — the provider catalog', () => {
   it('names the selected channel when there is one', async () => {
     const models = await adapterWith().listModels(PROVIDER_ID)
     expect(models[0]?.description).toContain('OpenCode Go')
+  })
+
+  it('🔴 each route advertises ITS OWN model id, not the other route\'s', async () => {
+    // Owner request 2026-12-01: 「我想给AnyDeepseek增加Hy4 flash这个模型」. The defect this pins is
+    // subtle and would be invisible on screen: if `listModels` answered every route with the same
+    // model id, the picker would show two identical entries and the second one would be a lie.
+    const models = await adapterWith().listModels(PROVIDER_ID)
+    const hy = models.find((model) => model.provider === 'any-hy')
+    expect(hy?.id).toBe('deepseek-hy4-flash')
+    expect(hy?.id).not.toBe(ADVERTISED_MODEL_ID)
+    // And the images capability travels with the route, not globally.
+    expect(hy?.inputModalities).toContain('image')
   })
 })
 
@@ -329,6 +344,89 @@ describe('resolveModel — reasoning metadata', () => {
     const info = await adapterWith([channel({ reasoningEfforts: { off: null, low: null } })])
       .resolveModel(PROVIDER_ID, ADVERTISED_MODEL_ID)
     expect(info.reasoning).toBeUndefined()
+  })
+
+  /**
+   * 🔴 Owner request 2026-12-01: 「我们提供的模型默认的思考强度都是high」.
+   *
+   * The mechanism is the host's own default slot, not a rewritten request: the host computes
+   * `const effective = requested ?? reasoning.defaultEffort` (`dsh-llm/lib/index.js:2198`), so
+   * declaring `high` was enough and an explicit user choice still wins untouched.
+   *
+   * ⚠️ **These assertions are the only thing standing between "default high" and silent reverting
+   * to the provider's own default.** Measured: with `defaultEffort` changed to `medium` the whole
+   * suite stayed green before this block existed — the requirement had no judge at all.
+   */
+  it('🔴 every route declares `high` as its default effort', async () => {
+    for (const route of PROVIDER_ROUTES) {
+      const info = await adapterWith([channel()]).resolveModel(route.id, route.model.id)
+      expect(info.reasoning?.defaultEffort, `route ${route.id} must default to high`).toBe('high')
+    }
+  })
+
+  it('🔴 the default is a level the route actually offers', async () => {
+    // The host REJECTS an unknown default outright (`INVALID_MODEL_REASONING`,
+    // `dsh-llm/lib/index.js:2160`), which takes the whole route offline rather than degrading.
+    // So a route whose table lacks its own default must not claim it — this pins the guard in
+    // `resolveModel` that checks membership before emitting.
+    for (const route of PROVIDER_ROUTES) {
+      const info = await adapterWith([channel()]).resolveModel(route.id, route.model.id)
+      const offered = (info.reasoning?.efforts ?? []).map((effort) => String(effort.id))
+      expect(offered).toContain(info.reasoning?.defaultEffort)
+    }
+  })
+})
+
+describe('resolveModel — the Hy4 route', () => {
+  const adapterWith = (channels: ResolvedChannel[], current = 'hy'): AnyDeepSeekAdapter => new AnyDeepSeekAdapter({
+    channels: () => channels,
+    current: () => current,
+    supply: noSupply,
+    cooldown: noCooldown(),
+    resolveKey: async () => 'sk-test',
+    record: async () => undefined,
+    now: () => new Date(0),
+    elapsed: () => 0,
+  })
+
+  const hyChannel = (overrides: Partial<ResolvedChannel> = {}): ResolvedChannel =>
+    channel({ id: 'hy', label: 'OpenCode Go · Hy4 Flash', model: 'hy4-flash', ...overrides })
+
+  it('🔴 offers ONLY the two levels the upstream advertises (none/high)', async () => {
+    // Measured: `capabilities.reasoning.effort` for `hy4-flash` is exactly `["none","high"]`
+    // (`docs/hy4-flash-model-facts.md`). Inheriting DeepSeek's table here would put `low` and
+    // `medium` in the picker and every one of them would be refused upstream — a control that
+    // reports a choice it cannot apply.
+    const info = await adapterWith([hyChannel()]).resolveModel('any-hy', 'deepseek-hy4-flash')
+    expect(info.reasoning?.efforts.map((effort) => String(effort.id)).sort()).toEqual(['high', 'off'])
+  })
+
+  it('🔴 maps the `off` level to the wire spelling `none`, not to null', async () => {
+    // `null` would mean "explicitly unsupported" and drop the level from the picker; this relay
+    // genuinely accepts "no thinking". The two spellings are one payload apart and the difference
+    // is invisible until someone asks for "no thinking" and cannot.
+    expect(HY4_FLASH_CAPS.reasoningEfforts.off).toBe('none')
+    expect(HY4_FLASH_CAPS.reasoningEfforts.high).toBe('high')
+  })
+
+  it('reports Hy4\'s own capacities rather than DeepSeek\'s', async () => {
+    const info = await adapterWith([hyChannel()]).resolveModel('any-hy', 'deepseek-hy4-flash')
+    expect(info.name).toBe('Hy4 Flash')
+    // ⚠️ Precedence is channel-first, deliberately: a channel that declares its own capacities is
+    // describing the endpoint it actually talks to, which beats any table we ship. So this asserts
+    // the channel's value wins — not that the route constant is ignored.
+    expect(info.context.contextWindow).toBe(1_000_000)
+    expect(info.defaultMaxTokens).toBe(384_000)
+  })
+
+  it('🔴 falls back to the ROUTE\'s capacities when no channel is eligible', async () => {
+    // This is the half that proves the route table is wired to something. With no Hy4 channel
+    // configured, the picker still has to describe what `Any Hy` can do — and it must not answer
+    // with DeepSeek's numbers, or the composer would size a Hy4 request as if it were DeepSeek.
+    const info = await adapterWith([]).resolveModel('any-hy', 'deepseek-hy4-flash')
+    expect(info.context.contextWindow).toBe(1_048_576)
+    expect(info.defaultMaxTokens).toBe(65_536)
+    expect(info.inputModalities).toContain('image')
   })
 })
 

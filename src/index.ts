@@ -20,7 +20,7 @@ import type { Context } from 'cordis'
 import { join } from 'node:path'
 
 import { PluginConfigSchema, unwrap, unwrapChannels, type PluginConfigValue } from './config.js'
-import { ADVERTISED_MODEL_ID, ADVERTISED_MODEL_NAME, CHANNEL_PRESETS, presetIds } from './presets.js'
+import { ADVERTISED_MODEL_ID, ADVERTISED_MODEL_NAME, CHANNEL_PRESETS, PROVIDER_ROUTES, presetIds } from './presets.js'
 import { allChannels, resolveChannels } from './channels.js'
 import { AnyDeepSeekAdapter, PROVIDER_ID, PROVIDER_NAME, type HarnessImageRef } from './adapter.js'
 import { SupplyStatus, QuotaCooldown } from './failover.js'
@@ -266,7 +266,16 @@ export function apply(ctx: Context, config: PluginConfigValue): void {
   const llm = service<LlmLike>(ctx, 'llm')
 
   if (typeof llm?.registerAdapter === 'function') {
-    llm.registerAdapter([PROVIDER_ID], adapter)
+    /**
+     * 🔴 **Every route in ONE call, because the host's signature takes an ARRAY**
+     * (`registerAdapter(providers: string[], adapter)`, `dsh-llm/lib/types/index.d.ts:262`).
+     *
+     * That is what lets one adapter instance serve `any-deepseek` and `any-hy`: the route key
+     * arrives on every request as `GenerateOptions.provider`, so `stream()` can filter eligible
+     * channels per route. Registering one route at a time would still work, but it would create two
+     * adapter instances over the same configuration state and they could disagree about `current`.
+     */
+    llm.registerAdapter(PROVIDER_ROUTES.map((route) => route.id), adapter)
   } else {
     // A missing `llm` service means the host composition is wrong, not a degraded mode: say so
     // rather than streaming into nowhere.
@@ -280,12 +289,17 @@ export function apply(ctx: Context, config: PluginConfigValue): void {
   // watches; the bare plugin name is not a settings namespace and pointing at it makes the
   // directory row dead.
   if (typeof llm?.registerConfigurableProviders === 'function') {
-    llm.registerConfigurableProviders([{
-      provider: PROVIDER_ID,
-      displayName: PROVIDER_NAME,
+    /**
+     * One directory row per route. `settingsNs` is the same for both — they are configured by the
+     * SAME settings section (one channel table, one `current`), which is the point: the routes are
+     * two views of one configuration, not two configurations.
+     */
+    llm.registerConfigurableProviders(PROVIDER_ROUTES.map((route) => ({
+      provider: route.id,
+      displayName: route.name,
       settingsNs: 'dsh-any-deepseek',
       settingsPath: [],
-    }])
+    })))
   }
 
   // The panel's data routes. Only registered when the harness actually has a web server.
