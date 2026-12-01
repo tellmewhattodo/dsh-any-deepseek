@@ -400,15 +400,19 @@ describe('ledger directory', () => {
 })
 
 describe('model catalogue', () => {
-  it('advertises one model per route', async () => {
+  it('advertises exactly one model per provider, and the right one', async () => {
     const { ctx, spy } = fakeContext({ keyValue: 'sk-live', describe: { configured: true } })
     apply(ctx, config())
 
-    const adapter = spy.adapters[0]?.adapter as { listModels: (p: string) => Promise<unknown[]> }
-    const models = await adapter.listModels(PROVIDER_ID)
-    // One model per ROUTE, not one per channel: that is the whole reason this plugin exists.
-    expect(models).toHaveLength(PROVIDER_ROUTES.length)
-    expect(models[0]).toMatchObject({ id: ADVERTISED_MODEL_ID })
+    const adapter = spy.adapters[0]?.adapter as { listModels: (p: string) => Promise<Array<{ provider: string; id: string }>> }
+    // One model per ROUTE, not one per channel — and asked per route, answered per route.
+    // ⚠️ `0.0.42` shipped a version that returned BOTH routes from a single-provider call; the host
+    // rejects that with `INVALID_CATALOG` and both routes went dark in the picker.
+    for (const route of PROVIDER_ROUTES) {
+      const models = await adapter.listModels(route.id)
+      expect(models).toHaveLength(1)
+      expect(models[0]).toMatchObject({ provider: route.id, id: route.model.id })
+    }
   })
 
   it('🔴 STILL advertises the model when no channel has a key', async () => {
@@ -423,7 +427,7 @@ describe('model catalogue', () => {
 
     const adapter = spy.adapters[0]?.adapter as { listModels: (p: string) => Promise<unknown[]> }
     const models = await adapter.listModels(PROVIDER_ID)
-    expect(models).toHaveLength(PROVIDER_ROUTES.length)
+    expect(models).toHaveLength(1)
     expect(models[0]).toMatchObject({ id: ADVERTISED_MODEL_ID })
   })
 })

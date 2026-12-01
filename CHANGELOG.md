@@ -8,6 +8,54 @@
 > （每个 release 提交对应那一版的内容）。正文本身未丢失，只是被并入了上方标题。
 > 工具已修（改为插入 + 集合包含判据），**但历史边界不予臆造回填** —— 猜一个边界比缺一个边界更坏。
 
+## v0.0.43
+
+### 🔴 P0 修正：目录查询返回了别的路由的模型，两条路由全部加载失败
+
+owner 截图报单（2026-12-01）：「兼容性有问题啊」。模型选择器里两条路由都显示：
+
+```
+Any DeepSeek 加载失败: adapter returned invalid or duplicate model metadata for provider "any-deepseek"
+Any Hy      加载失败: adapter returned invalid or duplicate model metadata for provider "any-hy"
+```
+
+#### 根因：我把「advisory」读成了「不校验」
+
+`0.0.42` 的 `listModels()` **忽略入参，一次返回全部路由的条目**，并在注释里写了理由：
+「host 的措辞是 advisory，多返回几条能保证目录完整」。
+
+那是**我编的**。宿主源码里写着一条硬校验（`dsh-llm/lib/index.js:2090`）：
+
+```js
+if (typeof model.provider !== 'string' || model.provider !== provider || … || seen.has(model.id))
+  throw new LlmError(`adapter returned invalid or duplicate model metadata …`, 'INVALID_CATALOG')
+```
+
+⇒ 两条约束，被「多返回」同时违反：
+
+1. **`model.provider` 必须等于被询问的那个 provider。** 请求 `any-deepseek` 时返回
+   `provider: 'any-hy'` 的条目 ⇒ 立即 `INVALID_CATALOG`。
+2. **同一响应内 `model.id` 必须唯一。**
+
+⚠️ **`advisory` 描述的是路由**（目录里没有这个模型也能路由到它），**不是校验** ——
+目录仍然会被逐条形状检查。这一条是本仓第 N 次「把一句话的适用范围放大了一格」。
+
+#### 后果比「少一个模型」严重
+
+`agent-default-model` 指向 `any-deepseek` ⇒ **整个容器的默认模型目录为空**，模型选择器不可用，
+本会话当场被切到别的 provider 才继续。这是一次**生产中断**，不是边角缺陷。
+
+#### 修法与判据
+
+- `listModels(provider)` 只答那一条路由的模型，且回显被询问的 `provider`；
+  认不出的 id 返回 `[]`（诚实且不会触发 `INVALID_CATALOG`）。
+- 判据**复刻宿主的规则本身**，而不是描述它：
+  `assertHostCatalogRule()` 逐条断言 `model.provider === 被询问的 provider` 且 id 不重复。
+  ⚠️ 一个只数「返回了几条」的用例**在坏版本上是绿的** —— 上一版就是这么漏过去的。
+- 负控制：把 `map` 回去 ⇒ **精确红 6 条**（含「`any-hy` 拿到的是 DeepSeek 的 id」）。
+
+**430 用例 ✓** / typecheck 双半 ✓ / build ✓ / pack-check ✓。node half 变了 ⇒ **需重启宿主**。
+
 ## v0.0.42
 
 ### 修正：`providerInfo` 按路由取名，`Any Hy` 不再被标成 `Any DeepSeek`

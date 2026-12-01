@@ -254,13 +254,36 @@ describe('listModels — the provider catalog', () => {
     ...overrides,
   })
 
-  it('advertises one model per route, and the DeepSeek route is among them', async () => {
-    const models = await adapterWith().listModels(PROVIDER_ID)
-    // 🔴 Two routes now, one model each (owner 2026-12-01: add Hy4 Flash as a second provider).
-    // The count is not the point — that each route advertises EXACTLY its own model is.
-    expect(models).toHaveLength(PROVIDER_ROUTES.length)
-    expect(models[0]).toMatchObject({ provider: PROVIDER_ID, id: ADVERTISED_MODEL_ID })
-    expect(models.find((model) => model.provider === 'any-hy')).toMatchObject({ id: 'deepseek-hy4-flash' })
+  /**
+   * 🔴 **The catalog is validated per call, and `0.0.42` proved it the hard way.**
+   *
+   * `listModels(provider)` is asked about ONE provider, and the host rejects a response in which
+   * any entry's `provider` differs from the one asked about (`dsh-llm/lib/index.js:2090`:
+   * `model.provider !== provider → INVALID_CATALOG`). Returning "every route, the caller can sort
+   * it out" therefore broke BOTH routes — the picker showed
+   * 「加载失败：adapter returned invalid or duplicate model metadata」 and the container's default
+   * model lost its catalog entirely.
+   *
+   * ⇒ The assertions below replay the host's own rule instead of a description of it. A test that
+   * only counted entries would have passed against the broken build — this one cannot.
+   */
+  const assertHostCatalogRule = (asked: string, models: ReadonlyArray<{ provider: string; id: string }>): void => {
+    const seen = new Set<string>()
+    for (const model of models) {
+      expect(model.provider, 'model.provider must equal the provider that was asked about').toBe(asked)
+      expect(seen.has(model.id), 'model ids must be unique within one response').toBe(false)
+      seen.add(model.id)
+    }
+  }
+
+  it('🔴 answers a catalog question with ONLY that route\'s model', async () => {
+    const adapter = adapterWith()
+    for (const route of PROVIDER_ROUTES) {
+      const models = await adapter.listModels(route.id)
+      expect(models).toHaveLength(1)
+      expect(models[0]).toMatchObject({ provider: route.id, id: route.model.id })
+      assertHostCatalogRule(route.id, models)
+    }
   })
 
   it('🔴 keeps the model visible when the channel has NO key', async () => {
@@ -268,13 +291,13 @@ describe('listModels — the provider catalog', () => {
     // empty whenever no key resolved, so the model picker showed nothing even though the adapter
     // was registered. Credentials must not decide identity.
     const models = await adapterWith({ resolveKey: async () => undefined }).listModels(PROVIDER_ID)
-    expect(models).toHaveLength(PROVIDER_ROUTES.length)
+    expect(models).toHaveLength(1)
     expect(models[0]?.id).toBe(ADVERTISED_MODEL_ID)
   })
 
   it('🔴 keeps the model visible when NO channel is configured at all', async () => {
     const models = await adapterWith({ channels: () => [], current: () => undefined }).listModels(PROVIDER_ID)
-    expect(models).toHaveLength(PROVIDER_ROUTES.length)
+    expect(models).toHaveLength(1)
     // No channel ⇒ say so rather than inventing a relay name.
     expect(models[0]?.description).toContain('no channel')
   })
@@ -285,15 +308,19 @@ describe('listModels — the provider catalog', () => {
   })
 
   it('🔴 each route advertises ITS OWN model id, not the other route\'s', async () => {
-    // Owner request 2026-12-01: 「我想给AnyDeepseek增加Hy4 flash这个模型」. The defect this pins is
-    // subtle and would be invisible on screen: if `listModels` answered every route with the same
-    // model id, the picker would show two identical entries and the second one would be a lie.
-    const models = await adapterWith().listModels(PROVIDER_ID)
-    const hy = models.find((model) => model.provider === 'any-hy')
-    expect(hy?.id).toBe('deepseek-hy4-flash')
-    expect(hy?.id).not.toBe(ADVERTISED_MODEL_ID)
+    // Owner request 2026-12-01: 「我想给AnyDeepseek增加Hy4 flash这个模型」. If `listModels` answered
+    // every route with the same model id, the picker would show two entries where one is a lie.
+    const hy = await adapterWith().listModels('any-hy')
+    expect(hy[0]?.id).toBe('deepseek-hy4-flash')
+    expect(hy[0]?.id).not.toBe(ADVERTISED_MODEL_ID)
     // And the images capability travels with the route, not globally.
-    expect(hy?.inputModalities).toContain('image')
+    expect(hy[0]?.inputModalities).toContain('image')
+  })
+
+  it('answers an unrecognised provider with an empty catalog instead of throwing', async () => {
+    // The host only asks about routes we registered, but an empty list is the honest answer for one
+    // we no longer serve — and it cannot trip `INVALID_CATALOG` the way a wrong-provider entry does.
+    expect(await adapterWith().listModels('any-legacy')).toEqual([])
   })
 
   it('🔴 providerInfo names the ROUTE, so Any Hy is not labelled Any DeepSeek', async () => {

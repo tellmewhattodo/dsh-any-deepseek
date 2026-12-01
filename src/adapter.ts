@@ -917,25 +917,48 @@ export class AnyDeepSeekAdapter extends LlmAdapter {
    * The same reasoning extends to `inputModalities`: it describes the model this route serves,
    * so it is reported here unconditionally rather than derived from a channel.
    */
-  override async listModels(_provider: string): Promise<LlmModelInfo[]> {
-    const selected = this.selected()
+  override async listModels(provider: string): Promise<LlmModelInfo[]> {
+    const route = providerRoute(provider)
+    /**
+     * 🔴 **Return ONLY the requested route's model, and echo the requested provider id.**
+     *
+     * This was got wrong in `0.0.42` and took both routes offline — the model picker showed
+     * 「加载失败：adapter returned invalid or duplicate model metadata」 for `any-deepseek` AND
+     * `any-hy`, which meant the container's default model had no catalog at all.
+     *
+     * The host's rule, read off the source rather than guessed this time
+     * (`dsh-llm/lib/index.js:2090`):
+     *
+     * ```js
+     * if (typeof model.provider !== 'string' || model.provider !== provider || … || seen.has(model.id))
+     *   throw new LlmError(`adapter returned invalid or duplicate model metadata …`, 'INVALID_CATALOG')
+     * ```
+     *
+     * ⇒ Two constraints, both violated by "return every route and let the caller sort it out":
+     *  1. `model.provider` must EQUAL the provider being asked about. Returning `any-hy`'s entry
+     *     from an `any-deepseek` call is an immediate `INVALID_CATALOG`.
+     *  2. `model.id` must be unique within one response.
+     *
+     * The lesson is the same one this file keeps re-learning: **"the answer is advisory" is a
+     * statement about routing, not about validation.** A catalog is still shape-checked.
+     *
+     * An id we do not recognise yields `[]` rather than throwing: the host only asks about routes
+     * we registered, and an empty catalog is the honest answer for one we no longer serve.
+     */
+    if (route === undefined) return []
+    const selected = this.selectedFor(provider)
     const first = this.deps.channels()[0]
     const label = selected?.label ?? first?.label
     /**
-     * 🔴 One entry per ROUTE, each describing the model THAT ROUTE serves.
-     *
-     * The catalog is asked per provider (`listModels(provider)`), but the host's wording is
-     * "discover models advertised by one registered provider" and the answer is allowed to be
-     * advisory. Since each of our routes serves exactly one model, returning all of them here keeps
-     * the picker complete even when the host asks once — and returning them ALWAYS, never filtered
-     * by which channels happen to exist, is decision 26 (a provider that vanishes when
-     * unconfigured looks exactly like one that is not installed).
+     * ⚠️ Returning the entry ALWAYS, never filtered by whether a usable channel exists, is
+     * decision 26: a provider that vanishes when unconfigured looks exactly like one that is not
+     * installed, and that is precisely when the user is trying to set it up.
      *
      * ⚠️ `inputModalities` is per route, not global: Hy4 Flash and DeepSeek V4.1 Flash agree today,
      * but a route-level table is the only shape that stays true if they ever diverge.
      */
-    return PROVIDER_ROUTES.map((route) => ({
-      provider: route.id,
+    return [{
+      provider,
       id: route.model.id,
       name: route.model.name,
       // Naming the route is useful when one exists; with no channel configured the honest
@@ -946,7 +969,7 @@ export class AnyDeepSeekAdapter extends LlmAdapter {
       // resolved per call — so omitting it from either half makes the two answers disagree about
       // whether this model can see images.
       inputModalities: [...route.caps.input],
-    }))
+    }]
   }
 
   override async resolveModel(provider: string, model: string, _signal?: AbortSignal): Promise<LlmResolvedModelInfo> {
