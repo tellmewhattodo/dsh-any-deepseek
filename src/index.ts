@@ -270,10 +270,14 @@ export function apply(ctx: Context, config: PluginConfigValue): void {
      * 🔴 **Every route in ONE call, because the host's signature takes an ARRAY**
      * (`registerAdapter(providers: string[], adapter)`, `dsh-llm/lib/types/index.d.ts:262`).
      *
-     * That is what lets one adapter instance serve `any-deepseek` and `any-hy`: the route key
-     * arrives on every request as `GenerateOptions.provider`, so `stream()` can filter eligible
-     * channels per route. Registering one route at a time would still work, but it would create two
-     * adapter instances over the same configuration state and they could disagree about `current`.
+     * The route key arrives on every request as `GenerateOptions.provider`, so `stream()` can
+     * filter eligible channels per route. This is why the plugin can carry several routes on ONE
+     * adapter instance over ONE configuration state — registering them one at a time would create
+     * two adapter instances that could disagree about `current`.
+     *
+     * ⚠️ There is one route today (the `Any Hy` route was removed 2026-12-12). The array form is
+     * kept deliberately: it costs nothing and it is what the host offers, so adding a route back
+     * stays a data change in `PROVIDER_ROUTES` rather than a change here.
      */
     llm.registerAdapter(PROVIDER_ROUTES.map((route) => route.id), adapter)
   } else {

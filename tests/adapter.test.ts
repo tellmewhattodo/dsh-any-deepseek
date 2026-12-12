@@ -106,31 +106,28 @@ describe('buildPiModel', () => {
   })
 
   /**
-   * 🔴 Owner directive 2026-12-01: 「不需要我额外配置，直接使用供应组里的 opencode go 即可」.
+   * 🔴 **This replaced a pair of assertions that pinned the `wireModel` rewrite** (Any Hy rode a Go
+   * channel and swapped the model name at dispatch). That route was removed on owner instruction
+   * 2026-12-12, and the rewrite mechanism went with it — a mechanism with no users is dead code
+   * that invites the next route to reuse it without the reasoning.
    *
-   * A Go channel already holds the key and the endpoint; Hy4 Flash rides the SAME subscription.
-   * So the route rewrites the model name at dispatch rather than asking for a second channel.
-   *
-   * ⚠️ This is the assertion that keeps "reuse the channel" from silently degrading into "the
-   * picker says Hy4 but the wire says DeepSeek" — a control reporting a choice it never applies.
+   * The judgement is re-aimed rather than deleted: what matters now is that **a route can no longer
+   * change the wire model**, so the channel's own spelling always wins.
    */
-  it('🔴 a route with a wireModel overrides the channel\'s own model id', () => {
-    const hy = routeById('any-hy')
-    const model = buildPiModel(channel({ model: ADVERTISED_MODEL_ID }), hy)
-    expect(model.id).toBe('hy4-flash')
-    expect(model.id).not.toBe(ADVERTISED_MODEL_ID)
+  it('🔴 no route can rewrite the wire model — the channel spelling always wins', () => {
+    const only = routeById('any-deepseek')
+    const model = buildPiModel(channel({ model: ADVERTISED_MODEL_ID }), only)
+    // Passing the route is now a no-op for the id: the channel's stored spelling goes out.
+    expect(model.id).toBe(ADVERTISED_MODEL_ID)
   })
 
-  it('🔴 a route with a wireModel also supplies ITS OWN capacities', () => {
-    // Same channel, two routes, two different models ⇒ two different ceilings. Sizing Hy4 as
-    // DeepSeek would cut a long request at the wrong limit (64k output vs 384k).
-    const hy = routeById('any-hy')
-    const asHy = buildPiModel(channel({ model: ADVERTISED_MODEL_ID }), hy)
-    const asDeepSeek = buildPiModel(channel({ model: ADVERTISED_MODEL_ID }), routeById('any-deepseek'))
-    expect(asHy.contextWindow).toBe(1_048_576)
-    expect(asHy.maxTokens).toBe(65_536)
-    expect(asDeepSeek.contextWindow).toBe(1_000_000)
-    expect(asDeepSeek.maxTokens).toBe(384_000)
+  it('🔴 capacities still follow the ROUTE when it supplies its own model facts', () => {
+    // Kept from the removed pair because the underlying rule survived the feature: a route answers
+    // for its OWN model, so its numbers are what the composer sizes a request with.
+    const only = routeById('any-deepseek')
+    const sized = buildPiModel(channel({ model: ADVERTISED_MODEL_ID }), only)
+    expect(sized.contextWindow).toBe(only.caps.contextWindow)
+    expect(sized.maxTokens).toBe(only.caps.maxTokens)
   })
 
   it('🔴 without a route the channel\'s own model and capacities still win (no regression)', () => {
@@ -355,14 +352,11 @@ describe('listModels — the provider catalog', () => {
     expect(models[0]?.description).toContain('OpenCode Go')
   })
 
-  it('🔴 each route advertises ITS OWN model id, not the other route\'s', async () => {
-    // Owner request 2026-12-01: 「我想给AnyDeepseek增加Hy4 flash这个模型」. If `listModels` answered
-    // every route with the same model id, the picker would show two entries where one is a lie.
-    const hy = await adapterWith().listModels('any-hy')
-    expect(hy[0]?.id).toBe('deepseek-hy4-flash')
-    expect(hy[0]?.id).not.toBe(ADVERTISED_MODEL_ID)
-    // And the images capability travels with the route, not globally.
-    expect(hy[0]?.inputModalities).toContain('image')
+  it('🔴 a removed route answers an EMPTY catalog, not a stale one', async () => {
+    // Owner removed Any Hy on 2026-12-12. The host may still ask about it while an old saved
+    // selection names it, so the answer matters: an empty list is honest and harmless, while a
+    // lingering entry would keep offering a model the code no longer serves.
+    expect(await adapterWith().listModels('any-hy')).toEqual([])
   })
 
   it('answers an unrecognised provider with an empty catalog instead of throwing', async () => {
@@ -371,14 +365,15 @@ describe('listModels — the provider catalog', () => {
     expect(await adapterWith().listModels('any-legacy')).toEqual([])
   })
 
-  it('🔴 providerInfo names the ROUTE, so Any Hy is not labelled Any DeepSeek', async () => {
-    // With one route this could be a constant; with two, returning the plugin's first name
-    // unconditionally would show "Any DeepSeek" beside the Hy4 model in every provider selector.
+  it('🔴 providerInfo names the ROUTE, including a route that no longer exists', async () => {
+    // With two routes, returning the plugin name unconditionally made Hy4 show up labelled
+    // "Any DeepSeek". That route is gone, but the reasoning survives: an unknown id must still get
+    // a NAME rather than an empty string, because it is what a stale selection renders beside.
     const adapter = adapterWith()
     expect(String(adapter.providerInfo('any-deepseek').name)).toBe('Any DeepSeek')
-    expect(String(adapter.providerInfo('any-hy').name)).toBe('Any Hy')
-    // An id we do not recognise (an old saved selection) still gets a non-empty name.
+    // An id we do not recognise (an old saved selection, incl. the removed route).
     expect(String(adapter.providerInfo('any-legacy').name)).toBe('Any DeepSeek')
+    expect(String(adapter.providerInfo('any-hy').name)).toBe('Any DeepSeek')
   })
 })
 
@@ -462,8 +457,16 @@ describe('resolveModel — reasoning metadata', () => {
   })
 })
 
-describe('resolveModel — the Hy4 route', () => {
-  const adapterWith = (channels: ResolvedChannel[], current = 'hy'): AnyDeepSeekAdapter => new AnyDeepSeekAdapter({
+/**
+ * 🔴 Replaces `resolveModel — the Hy4 route`, which pinned Hy4's own capability tables and its
+ * `off → none` wire spelling. Owner removed the route on 2026-12-12, so those numbers describe a
+ * model this plugin no longer serves.
+ *
+ * The judgements are re-aimed at the REMOVAL, which is the thing that can silently go wrong: a
+ * leftover capability table or a route that still resolves would put the model back in the picker.
+ */
+describe('resolveModel — a removed route', () => {
+  const adapterWith = (channels: ResolvedChannel[], current = 'go'): AnyDeepSeekAdapter => new AnyDeepSeekAdapter({
     channels: () => channels,
     current: () => current,
     supply: noSupply,
@@ -474,44 +477,35 @@ describe('resolveModel — the Hy4 route', () => {
     elapsed: () => 0,
   })
 
-  const hyChannel = (overrides: Partial<ResolvedChannel> = {}): ResolvedChannel =>
-    channel({ id: 'hy', label: 'OpenCode Go · Hy4 Flash', model: 'hy4-flash', ...overrides })
-
-  it('🔴 offers ONLY the two levels the upstream advertises (none/high)', async () => {
-    // Measured: `capabilities.reasoning.effort` for `hy4-flash` is exactly `["none","high"]`
-    // (`docs/hy4-flash-model-facts.md`). Inheriting DeepSeek's table here would put `low` and
-    // `medium` in the picker and every one of them would be refused upstream — a control that
-    // reports a choice it cannot apply.
-    const info = await adapterWith([hyChannel()]).resolveModel('any-hy', 'deepseek-hy4-flash')
-    expect(info.reasoning?.efforts.map((effort) => String(effort.id)).sort()).toEqual(['high', 'off'])
+  it('🔴 resolving a removed route names the CURRENT model, never the removed one', async () => {
+    // `resolveModel` ECHOES the requested model id back (`id: model`) — deliberate, so a saved
+    // selection of any spelling keeps resolving instead of failing. So the id is NOT the observable.
+    //
+    // 🔴 The observable is the NAME, which comes from the ROUTE table: an unknown provider falls
+    // back to the first route, so a stale `any-hy` selection must describe itself as the model the
+    // plugin actually serves now. That is what keeps the picker honest after a removal.
+    const info = await adapterWith([channel()]).resolveModel('any-hy', 'deepseek-hy4-flash')
+    expect(info.name).toBe('DeepSeek V4.1 Flash')
+    expect(info.name).not.toBe('Hy4 Flash')
   })
 
-  it('🔴 maps the `off` level to the wire spelling `none`, not to null', async () => {
-    // `null` would mean "explicitly unsupported" and drop the level from the picker; this relay
-    // genuinely accepts "no thinking". The two spellings are one payload apart and the difference
-    // is invisible until someone asks for "no thinking" and cannot.
-    expect(HY4_FLASH_CAPS.reasoningEfforts.off).toBe('none')
-    expect(HY4_FLASH_CAPS.reasoningEfforts.high).toBe('high')
+  it('🔴 the removed route no longer contributes capacities', async () => {
+    // Hy4's numbers (1.048M context / 64k output) must be gone from the adapter entirely: if a
+    // stale selection still got them, a request would be sized for a model nothing serves.
+    const info = await adapterWith([channel()]).resolveModel('any-hy', 'deepseek-hy4-flash')
+    expect(info.context.contextWindow).not.toBe(1_048_576)
+    expect(info.defaultMaxTokens).not.toBe(65_536)
   })
 
-  it('reports Hy4\'s own capacities rather than DeepSeek\'s', async () => {
-    const info = await adapterWith([hyChannel()]).resolveModel('any-hy', 'deepseek-hy4-flash')
-    expect(info.name).toBe('Hy4 Flash')
-    // ⚠️ Precedence is channel-first, deliberately: a channel that declares its own capacities is
-    // describing the endpoint it actually talks to, which beats any table we ship. So this asserts
-    // the channel's value wins — not that the route constant is ignored.
-    expect(info.context.contextWindow).toBe(1_000_000)
-    expect(info.defaultMaxTokens).toBe(384_000)
-  })
-
-  it('🔴 falls back to the ROUTE\'s capacities when no channel is eligible', async () => {
-    // This is the half that proves the route table is wired to something. With no Hy4 channel
-    // configured, the picker still has to describe what `Any Hy` can do — and it must not answer
-    // with DeepSeek's numbers, or the composer would size a Hy4 request as if it were DeepSeek.
-    const info = await adapterWith([]).resolveModel('any-hy', 'deepseek-hy4-flash')
-    expect(info.context.contextWindow).toBe(1_048_576)
-    expect(info.defaultMaxTokens).toBe(65_536)
-    expect(info.inputModalities).toContain('image')
+  it('🔴 every registered route still offers its own declared default level', async () => {
+    // Carried over from the removed block's spirit: a route must never advertise a thinking level
+    // the upstream refuses, and its default must exist in its own table.
+    for (const route of PROVIDER_ROUTES) {
+      const info = await adapterWith([channel()]).resolveModel(route.id, route.model.id)
+      const offered = (info.reasoning?.efforts ?? []).map((effort) => String(effort.id))
+      expect(offered.length, `${route.id} offers no levels`).toBeGreaterThan(0)
+      expect(offered).toContain(info.reasoning?.defaultEffort)
+    }
   })
 })
 

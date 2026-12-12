@@ -43,7 +43,8 @@ describe('advertisedRoutes derives the panel description from the routing table'
       expect(route.model.name).toBe(source.model.name)
       expect(route.name).toBe(source.name)
     }
-    // Two routes, two distinct models — this is the very fact the single `model` field destroyed.
+    // Distinct models per route — the very fact the single `model` field destroyed. With one route
+    // today this is trivially true; it stays as the guard for the next route added.
     expect(new Set(routes.map((route) => route.model.id)).size).toBe(routes.length)
   })
 
@@ -56,55 +57,54 @@ describe('advertisedRoutes derives the panel description from the routing table'
 })
 
 /**
- * 🔴 Owner directive 2026-12-01: 「不需要我额外配置，直接使用供应组里的 opencode go 即可」.
+ * 🔴 Hy4 Flash was REMOVED on owner's instruction (2026-12-12: 「hy4 实在是不好用，还是砍掉吧，
+ * 不折腾了」) after shipping on 2026-12-01.
  *
- * The whole value of this block is that a Go channel ALREADY CONFIGURED for DeepSeek can serve
- * the Hy4 route without the user adding anything. Every assertion here exists because removing
- * the corresponding behaviour once left the suite fully green — a gate nobody was watching.
+ * This block replaces the six assertions that used to pin the opposite — that the `Any Hy` route
+ * existed and reused Go channels. **The judgements were re-aimed, not deleted**: what matters now
+ * is that the removal is COMPLETE, because a half-removed feature is the failure mode this repo
+ * keeps paying for. A leftover route would keep the model in the picker; a leftover preset would
+ * keep offering it as a channel; a leftover `wireModel` would be a mechanism with no user.
  */
-describe('the Any Hy route reuses existing Go channels', () => {
-  const hy = providerRoute('any-hy')!
-  /** A Go channel as the user actually has it: preset-backed, storing the DeepSeek model. */
-  const goChannel = { model: ADVERTISED_MODEL_ID, preset: 'opencode-go' }
-
-  it('🔴 a plain Go channel serves Any Hy without any extra configuration', () => {
-    expect(routeServes(hy, goChannel)).toBe(true)
-    // And it does so while the stored model still says DeepSeek — that is the reuse.
-    expect(goChannel.model).not.toBe('hy4-flash')
+describe('the Hy4 route is fully removed', () => {
+  it('🔴 no provider route named any-hy is registered', () => {
+    expect(providerRoute('any-hy')).toBeUndefined()
+    expect(PROVIDER_ROUTES.map((route) => route.id)).not.toContain('any-hy')
   })
 
-  it('🔴 the rewrite is declared by the ROUTE, so the channel needs no change', () => {
-    // If this were undefined the request would go out as `deepseek-v4.1-flash` while the picker
-    // said Hy4 Flash — the "control that reports a choice it never applies" defect.
-    expect(hy.wireModel).toBe('hy4-flash')
+  it('🔴 the only route is any-deepseek, and it is the fallback', () => {
+    // Exactly one route is a shape guarantee, not a count that happens to be 1: two `fallback`
+    // routes would make "who serves this model" ambiguous.
+    expect(PROVIDER_ROUTES).toHaveLength(1)
+    expect(PROVIDER_ROUTES[0]!.id).toBe('any-deepseek')
+    expect(PROVIDER_ROUTES.filter((route) => route.fallback === true)).toHaveLength(1)
   })
 
-  it('🔴 a channel on another provider is NOT drafted into the Hy4 route', () => {
-    // Narrow on purpose: asking TokenHub or Ollama for `hy4-flash` would be a different provider
-    // that has never heard of the model, and it would surface as an opaque upstream 4xx.
-    expect(routeServes(hy, { model: ADVERTISED_MODEL_ID, preset: 'tencent-tokenhub' })).toBe(false)
-    expect(routeServes(hy, { model: ADVERTISED_MODEL_ID, preset: 'ollama' })).toBe(false)
-  })
-
-  it('🔴 a channel that already spells hy4-flash serves it too, preset or not', () => {
-    expect(routeServes(hy, { model: 'hy4-flash' })).toBe(true)
-  })
-
-  it('🔴 the DeepSeek route keeps its own Go channels overlapping (both routes available)', () => {
-    // Sharing a channel is intended: the ACCOUNT is the same, the MODEL is the route's choice.
-    // A design that made these exclusive would force the user to pick one and lose the other.
-    const deepseek = providerRoute('any-deepseek')!
-    expect(routeServes(deepseek, goChannel)).toBe(true)
-  })
-
-  it('every route that rewrites the model also declares its own capacities', () => {
-    // A rewritten model with the channel's capacities is worse than no rewrite: the request would
-    // be sized as the wrong model (64k output cut at 384k, or vice versa).
-    for (const route of PROVIDER_ROUTES) {
-      if (route.wireModel === undefined) continue
-      expect(route.caps.contextWindow, `${route.id} needs its own context window`).toBeGreaterThan(0)
-      expect(route.caps.maxTokens, `${route.id} needs its own output cap`).toBeGreaterThan(0)
+  it('🔴 no preset offers Hy4 as a channel spec', () => {
+    // The preset table feeds the panel's "add a channel" picker, so a leftover entry would let a
+    // user re-create the thing the owner just had removed.
+    expect(presetIds()).not.toContain('opencode-go-hy4')
+    expect(Object.keys(CHANNEL_PRESETS)).not.toContain('opencode-go-hy4')
+    // …and no preset anywhere still names the model.
+    for (const [id, preset] of Object.entries(CHANNEL_PRESETS)) {
+      expect(preset.model, id).not.toBe('hy4-flash')
     }
+  })
+
+  it('🔴 the wire-model rewrite mechanism went with the route that needed it', () => {
+    // `wireModel` existed ONLY so Any Hy could ride a Go channel. Keeping the field after its only
+    // user is gone would be dead machinery inviting the next route to reuse it without the
+    // reasoning. Guarded on the interface via a route object, since interfaces vanish at runtime.
+    for (const route of PROVIDER_ROUTES) {
+      expect(route, `${route.id} must not declare wireModel`).not.toHaveProperty('wireModel')
+    }
+  })
+
+  it('a Go channel still serves the remaining route (nothing else broke)', () => {
+    // The removal must not take the ordinary capability with it: a preset-backed Go channel whose
+    // stored model is the DeepSeek id is still served by `any-deepseek`.
+    const deepseek = providerRoute('any-deepseek')!
+    expect(routeServes(deepseek, { model: ADVERTISED_MODEL_ID, preset: 'opencode-go' })).toBe(true)
   })
 })
 

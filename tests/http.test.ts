@@ -35,6 +35,7 @@ import {
 } from '../src/http.js'
 import type { ResolvedChannel } from '../src/channels.js'
 import { ADVERTISED_MODEL_ID, ADVERTISED_MODEL_NAME, advertisedRoutes } from '../src/presets.js'
+import { PROVIDER_ROUTES } from '../src/presets.js'
 import { PROVIDER_NAME } from '../src/adapter.js'
 
 /** One resolved channel for the fixtures. */
@@ -177,23 +178,32 @@ describe('GET /channels', () => {
     expect(body.routes[0]?.model.id).toBe('deepseek-v4.1-flash')
   })
 
-  it('🔴 reports EVERY route, so the panel cannot be told there is only one', async () => {
-    // The defect this replaces: the route answered `model: {id, name}` — one model, always. Once
-    // `any-hy` shipped, the panel's header (「只提供一个模型」) was describing a plugin that no
-    // longer existed, and the wire format could not have said otherwise. A list is the only shape
-    // that can stay true as routes are added.
+  it('🔴 reports a LIST of routes derived from the routing table', async () => {
+    // The defect this replaces: the route answered `model: {id, name}` — one model, always. When a
+    // second route existed that hardcoded shape could not describe both, and the panel printed a
+    // single-model sentence above a page configuring two. A list is the only shape that stays true
+    // as routes come and go — which is why the count is compared to the table, not to a literal.
     const { call } = mount()
     const response = await call(`${ROUTE_PREFIX}/channels`)
     const routes = (response.body as { routes: Array<{ id: string; name: string; model: { id: string; name: string } }> }).routes
 
-    // Derived from the routing table, not from a fixture: if a route is added, this grows.
     expect(routes).toHaveLength(advertisedRoutes().length)
-    expect(routes.length).toBeGreaterThan(1)
-    // Both routes are named, and each carries its OWN model — the fact the single field destroyed.
-    expect(routes.map((route) => route.id)).toEqual(['any-deepseek', 'any-hy'])
+    expect(routes.map((route) => route.id)).toEqual(PROVIDER_ROUTES.map((route) => route.id))
+    // Each entry carries ITS OWN model — the fact the single field destroyed.
     expect(new Set(routes.map((route) => route.model.name)).size).toBe(routes.length)
     // The PROVIDER name is never handed over as if it were the model name (the 2026-10 paste-up).
     for (const route of routes) expect(route.model.name).not.toBe(PROVIDER_NAME)
+  })
+
+  it('🔴 no longer advertises the removed Hy4 route', async () => {
+    // Owner removed it 2026-12-12. The panel builds its header from this payload, so a leftover
+    // entry here would keep the model visible in the plugin's own description.
+    const { call } = mount()
+    const response = await call(`${ROUTE_PREFIX}/channels`)
+    const routes = (response.body as { routes: Array<{ id: string; model: { id: string; name: string } }> }).routes
+    expect(routes.map((route) => route.id)).not.toContain('any-hy')
+    expect(routes.map((route) => route.model.id)).not.toContain('deepseek-hy4-flash')
+    expect(routes.map((route) => route.model.name)).not.toContain('Hy4 Flash')
   })
 
   it('🔴 the payload no longer carries the single-model `model` field', async () => {

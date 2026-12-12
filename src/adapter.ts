@@ -303,15 +303,14 @@ export function requestHeadersFor(channel: ResolvedChannel, sessionId: unknown):
 }
 
 /**
- * Build the pi-ai model entry for one channel, optionally subordinate to a route.
+ * Build the pi-ai model entry for one channel.
  *
  * The advertised id (`deepseek-v4.1-flash`) never reaches the wire here: each channel's own
- * `model` does — **unless the route declares a `wireModel`**, in which case that wins. The
- * substitution is the entire reason this layer exists, and it is what lets `Any Hy` reuse an
- * existing Go channel instead of demanding a second entry for the same key
- * (owner directive 2026-12-01).
+ * `model` does. That is the whole design — the plugin advertises a provider-neutral id and every
+ * relay receives the spelling ITS endpoint accepts.
  * @param channel - the resolved channel.
- * @param route - the route dispatching this request, when it is one of ours.
+ * @param route - the route dispatching this request, when it is one of ours. Read for capabilities
+ *   only; the wire model always comes from the channel.
  * @returns a pi-ai chat model describing that relay's view of the model.
  */
 export function buildPiModel(channel: ResolvedChannel, route?: ProviderRoute): Model<Api> {
@@ -342,14 +341,15 @@ export function buildPiModel(channel: ResolvedChannel, route?: ProviderRoute): M
 
   return {
     /**
-     * 🔴 The route's `wireModel` wins over the channel's own `model`.
+     * 🔴 The channel's OWN model id goes on the wire.
      *
-     * This ONE substitution is what lets `Any Hy` ride the existing Go channel: same key, same
-     * base URL, only the model name in the body differs. Without it the route would send
-     * `deepseek-v4.1-flash` while the picker said Hy4 Flash — a control that reports a choice the
-     * wire never receives.
+     * This used to be `route?.wireModel ?? channel.model`, because the removed `Any Hy` route rode
+     * an existing Go channel and rewrote only the model name. With that route gone (owner
+     * 2026-12-12) there is no rewriting left, and the substitution machinery went with it: a
+     * mechanism with zero users is indistinguishable from dead code, and it would invite the next
+     * route to reintroduce it without the reasoning that justified it.
      */
-    id: route?.wireModel ?? channel.model,
+    id: channel.model,
     name: channel.label,
     api: channel.api as Api,
     provider: PROVIDER_ID,
@@ -358,9 +358,8 @@ export function buildPiModel(channel: ResolvedChannel, route?: ProviderRoute): M
     // Costs are unknown here (no price table ships with this plugin) and zero is the honest
     // value: pi-ai uses `cost` only to annotate usage, never to route or size a request.
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-    // ⚠️ Capacities follow the MODEL, so a route that rewrites the model must also supply its
-    // numbers — otherwise Hy4 Flash would be sized as DeepSeek (1M vs 1.048M context, 384k vs 64k
-    // output) and a long request would be cut at the wrong ceiling.
+    // ⚠️ Capacities follow the MODEL. Kept route-aware because a route may still describe its own
+    // model, but with one route over one model family these resolve to the channel's own numbers.
     contextWindow: route === undefined ? channel.contextWindow : route.caps.contextWindow,
     maxTokens: route === undefined ? channel.maxTokens : route.caps.maxTokens,
     reasoning: hasThinking,
@@ -1242,8 +1241,6 @@ export class AnyDeepSeekAdapter extends LlmAdapter {
         // 🔴 Fresh PER ATTEMPT, not hoisted out of the loop. The collection captures this channel's
         // baseURL, model and auth; reusing one across members would send the second member's
         // request to the first member's endpoint.
-        // 🔴 `route` is passed so a rewriting route (Any Hy) sends ITS model name on the wire
-        // instead of the channel's stored one — see `ProviderRoute.wireModel`.
         const model = buildPiModel(channel, route)
         const models = createModels()
         models.setProvider(createProvider({

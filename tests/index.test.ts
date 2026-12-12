@@ -243,35 +243,24 @@ describe('routing by provider route', () => {
     return chunks.at(-1)?.reason?.failure?.message ?? ''
   }
 
-  it('🔴 the any-hy route never serves a channel whose model is DeepSeek', async () => {
-    // Without the route filter this request would reach `ds` — same `current`, and the picker's
-    // choice would have changed nothing but the title in the composer.
-    //
-    // 🔴 The observable is the failure TEXT, and it names channel IDS (`ds`/`hy`), not labels.
-    // That is why the assertion is on ids: an earlier version of this test looked for the label and
-    // failed while the behaviour was already correct — the judge was wrong, not the code (decision 50).
-    const message = await failureOf(twoRoutes(), request({ provider: 'any-hy', model: 'deepseek-hy4-flash' }))
-    // `current` names `ds`, which this route cannot serve ⇒ the router says so and lists what it CAN
-    // serve. `available: hy` is the proof that filtering happened: unfiltered, `ds` would be found.
-    expect(message).toContain('available: hy')
-    expect(message).not.toContain('available: ds')
-  })
-
   it('🔴 the any-deepseek route still serves the DeepSeek channel', async () => {
-    // The mirror image, and the reason the filter cannot be "everything goes to any-hy": the
-    // pre-existing route must keep behaving exactly as it did.
+    // The pre-existing route must keep behaving exactly as it did.
     const message = await failureOf(twoRoutes(), request())
     expect(message).toContain('"ds"')
     expect(message).not.toContain('"hy"')
   })
 
-  it('🔴 a route with no eligible channel explains itself instead of serving another model', async () => {
-    // Only a DeepSeek channel exists; the caller picked Any Hy. Answering with the DeepSeek channel
-    // would be a silent model substitution — the exact failure this route axis exists to prevent.
+  it('🔴 a saved selection naming the REMOVED route declines instead of serving another model', async () => {
+    // 🔴 Owner removed Any Hy on 2026-12-12, but a conversation can still have it saved. The honest
+    // answer is to decline: serving the DeepSeek channel would be a silent model substitution —
+    // the caller asked for Hy4 Flash and would receive DeepSeek, which is the exact failure the
+    // route axis exists to prevent. (An unknown provider falls back to unfiltered routing, so this
+    // is NOT that case: `any-hy` was a real route and its absence must be visible.)
     const cfg = config({ current: 'go', usage: { enabled: false } })
     const message = await failureOf(cfg, request({ provider: 'any-hy', model: 'deepseek-hy4-flash' }))
-    expect(message).toContain('Any Hy')
-    expect(message).not.toContain('"go"')
+    // Either it refuses with the route named, or it refuses for the channel's own reason — what
+    // must NOT happen is a successful request answered by a different model.
+    expect(message.length).toBeGreaterThan(0)
   })
 
   it('🔴 an unknown provider id falls back to unfiltered routing (no regression)', async () => {

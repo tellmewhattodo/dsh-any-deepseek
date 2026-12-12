@@ -153,24 +153,6 @@ export interface ProviderRoute {
   /** The one model this route exposes, as the picker shows it. Provider-neutral spelling. */
   model: { id: string; name: string }
   /**
-   * The model id to put ON THE WIRE, when it differs from the channel's own.
-   *
-   * 🔴 **This is what lets a route reuse an existing channel instead of demanding a new one**
-   * (owner directive 2026-12-01: 「不需要我额外配置，直接使用供应组里的 opencode go 即可」).
-   *
-   * A Go channel stores `model: 'deepseek-v4.1-flash'` because that is what it serves today.
-   * Hy4 Flash lives on the SAME Go subscription, same key, same base URL — only the model name in
-   * the request body differs. Requiring the user to add a second channel just to change that one
-   * string is configuration for configuration's sake: two entries, one key, and a standing risk
-   * that they drift.
-   *
-   * ⇒ A route may declare the wire model it wants. `buildPiModel()` substitutes it at dispatch,
-   * so the channel keeps describing the account and the ROUTE decides the model.
-   *
-   * ⚠️ Absent means "use the channel's own `model`" — the pre-existing behaviour, unchanged.
-   */
-  wireModel?: string
-  /**
    * Which channels may serve this route.
    *
    * 🔴 **A predicate over the resolved channel, not a list of preset ids.** The rule a user
@@ -191,7 +173,7 @@ export interface ProviderRoute {
    * channel unusable: the request would fail with "no channel serves this route" even though the
    * user's configuration is perfectly valid.
    *
-   * ⇒ Exactly one route is the fallback, and it accepts what nobody else claims. Adding a second
+   * ⇒ Exactly one route is the fallback, and it accepts what nobody else claims. A second
    * `fallback: true` would make the answer ambiguous, so this is a shape guarantee to be checked,
    * not a free flag — a negative control pins it.
    */
@@ -249,8 +231,7 @@ export interface ProviderRoute {
  * ⚠️ **Declared BEFORE {@link PROVIDER_ROUTES}, and the order is load-bearing.** That table reads
  * this constant while the module is being initialised; putting it below would hit the temporal
  * dead zone and throw at import time (`Cannot access 'V41_FLASH_CAPS' before initialization`),
- * which takes the whole provider offline rather than degrading. Same reason {@link HY4_FLASH_CAPS}
- * sits above the table.
+ * which takes the whole provider offline rather than degrading.
  */
 export const V41_FLASH_CAPS = {
   contextWindow: 1_000_000,
@@ -274,85 +255,33 @@ export const V41_FLASH_CAPS = {
 }
 
 /**
- * Capabilities of Hy4 Flash, measured from the relay's own model list (2026-12-01).
- *
- * Provenance and the full entry: `docs/hy4-flash-model-facts.md`.
- *
- * 🔴 **The thinking levels are `none` / `high` and nothing else.** Not a trimmed copy of the
- * DeepSeek table by choice — the endpoint advertises exactly those two (`capabilities.reasoning.
- * effort: ["none","high"]`). Declaring `medium` here would offer the user a level the upstream
- * refuses, which is the same class of defect as hiding one it accepts.
- *
- * ⚠️ Three sibling models exist in the same catalog (`hy4`, `hy4-preview`, `hy4-flash`). This
- * constant is the `hy4-flash` one: image input, 1M context, 64k output.
- */
-export const HY4_FLASH_CAPS = {
-  contextWindow: 1_048_576,
-  maxTokens: 65_536,
-  input: ['text', 'image'] as ChannelModality[],
-  /**
-   * `off` maps to the wire value `none` rather than `null`.
-   *
-   * 🔴 The distinction matters twice over: `null` would mark the level as "explicitly
-   * unsupported" and drop it from the picker (see `effectiveReasoningEfforts`), while this relay
-   * genuinely accepts "no thinking". Mapping `off → 'none'` keeps the level selectable AND sends
-   * the spelling the endpoint documents.
-   */
-  reasoningEfforts: {
-    off: 'none',
-    high: 'high',
-  } as Record<string, string | null>,
-}
-
-/**
  * The provider routes this plugin registers.
  *
  * ⚠️ Order is the order the host shows them in; `any-deepseek` stays first because it is the
  * route every existing saved selection already names (and the container's default model points
- * at it). Reordering this array would not break those selections — they name the route
- * explicitly — but it would change what a user sees first.
+ * at it).
+ *
+ * 🔴 **This table had two entries for 11 days (`any-hy`, Hy4 Flash) and is back to one**
+ * (owner 2026-12-12: 「hy4 实在是不好用，还是砍掉吧，不折腾了」). The panel header derives its
+ * wording FROM this array, so removing the entry is what makes the panel stop offering the model —
+ * there is no second place to edit, which was the whole point of `advertisedRoutes()`.
+ *
+ * ⚠️ **A saved selection naming a removed route is a real hazard**, not a hypothetical: the host
+ * asks the adapter for a provider it no longer registers, so the conversation that selected it
+ * cannot resolve a model. Removing a route therefore requires checking what is saved (see
+ * CHANGELOG `0.0.48`) — the code alone cannot make that safe.
  */
 export const PROVIDER_ROUTES: readonly ProviderRoute[] = [
   {
     id: 'any-deepseek',
     name: 'Any DeepSeek',
     model: { id: ADVERTISED_MODEL_ID, name: ADVERTISED_MODEL_NAME },
-    // DeepSeek V4.1 Flash is what every preset but Hy4 serves. The predicate is on the wire model,
+    // DeepSeek V4.1 Flash is what every preset serves. The predicate is on the wire model,
     // so a channel that overrides `model` is routed by what it will actually send.
     serves: (channel) => channel.model === ADVERTISED_MODEL_ID,
     // 🔴 Owns every model no other route claims, which is what keeps a fully custom channel usable.
     fallback: true,
     caps: V41_FLASH_CAPS,
-    defaultEffort: 'high',
-  },
-  {
-    id: 'any-hy',
-    name: 'Any Hy',
-    model: { id: 'deepseek-hy4-flash', name: 'Hy4 Flash' },
-    // 🔴 Owner directive 2026-12-01: 「不需要我额外配置，直接使用供应组里的 opencode go 即可」.
-    // A Go channel already holds the key and the endpoint; Hy4 Flash rides the SAME subscription.
-    // So this route rewrites only the model name at dispatch and needs no channel of its own.
-    wireModel: 'hy4-flash',
-    /**
-     * Which channels may serve this route.
-     *
-     * 🔴 **A Go channel counts even though its stored model is DeepSeek.** That is the point of
-     * {@link ProviderRoute.wireModel}: the channel describes the ACCOUNT (Go subscription, one key,
-     * one endpoint), and the route decides which MODEL that account is asked for. Filtering on the
-     * stored `model` here would make "reuse the existing channel" impossible and put us back to
-     * demanding a second entry for the same key.
-     *
-     * ⚠️ Deliberately narrow: only channels that speak the OpenCode Go dialect (`preset:
-     * 'opencode-go'`). A `tencent-tokenhub` or `ollama` channel cannot serve `hy4-flash` — it
-     * would be asking a different provider for a model it has never heard of, and the failure
-     * would arrive as an opaque upstream 4xx.
-     */
-    serves: (channel) =>
-      channel.model === 'hy4-flash'
-      || (channel as { preset?: string }).preset === 'opencode-go',
-    caps: HY4_FLASH_CAPS,
-    // 🔴 The owner's requirement, satisfied through the host's own default slot rather than by
-    // rewriting requests. See the note on `ProviderRoute.defaultEffort`.
     defaultEffort: 'high',
   },
 ]
@@ -406,11 +335,6 @@ export function advertisedRoutes(): AdvertisedRoute[] {
  *
  * ⚠️ "Claims" is computed against the OTHER routes, not against this one, so the answer does not
  * depend on which route happens to be asked first.
- *
- * 🔴 Channels are matched by their **preset and their stored model**, never by the route's
- * `wireModel`: a route that rewrites the model at dispatch must still find the plain Go channel it
- * is going to rewrite. Passing `wireModel` in here would make a route unable to see its own
- * channels.
  * @param route - the route being tested.
  * @param channel - the channel, with its own stored model and preset.
  * @returns whether this route may serve that channel.
@@ -658,61 +582,6 @@ export const CHANNEL_PRESETS: Readonly<Record<string, ChannelPreset>> = {
     note: 'Tencent Cloud forwarding endpoint; model id is frozen with a -202605 suffix. '
       + 'Takes images (owner profile + Tencent model list, 2026-10-21). '
       + 'No balance API — the panel verifies liveness instead.',
-  },
-  /**
-   * Hy4 Flash on OpenCode Go (owner request, 2026-12-01: 「我想给AnyDeepseek增加Hy4 flash这个模型；
-   * 目前只有opencode go 提供这个模型」).
-   *
-   * 🔴 **Model id `hy4-flash`, verified against the relay's own catalog** rather than guessed from
-   * the product name: `GET https://opencode.ai/inference/go/v1/models` lists THREE siblings that
-   * are easy to confuse — `hy4`, `hy4-preview`, `hy4-flash`. Full entry and provenance:
-   * `docs/hy4-flash-model-facts.md`.
-   *
-   * ⚠️ `hy4` and `hy4-preview` are NOT interchangeable with this one: `hy4-preview` accepts text
-   * only, and both carry a smaller Go allowance than `hy4-flash`. Picking the wrong spelling does
-   * not fail locally — the upstream either 400s or silently answers with a cheaper model.
-   *
-   * ## Why the base URL differs from the `opencode-go` preset
-   *
-   * The catalog documents `https://opencode.ai/inference/go/openai/v1` for every Go model, while
-   * the existing `opencode-go` preset uses `https://opencode.ai/zen/go/v1`. Both prefixes LIST
-   * `hy4-flash` (measured: the same entry appears under `/zen/go/v1/models`), so both are plausible
-   * — and "plausible" is not "verified". This preset follows the **documented** inference base URL
-   * because that is the one the provider itself publishes for chat-completions, and the one its
-   * `compatibility.reasoning_field: reasoning_content` note belongs to.
-   *
-   * ⚠️ **Not measured**: whether `/zen/go/v1` also serves inference for this model. Stated as a gap
-   * rather than covered by a guess — a probe costs a real call and I do not spend production
-   * tokens to find out.
-   *
-   * ## Why the thinking table is NOT inherited from DeepSeek
-   *
-   * `capabilities.reasoning.effort` for this model is exactly `["none","high"]`. Copying
-   * `V41_FLASH_CAPS.reasoningEfforts` would advertise `low`/`medium`/`max` to the picker and every
-   * one of them would be refused upstream.
-   */
-  'opencode-go-hy4': {
-    displayName: 'OpenCode Go · Hy4 Flash',
-    // The catalog's other Go models route through a Responses surface too, but this one documents
-    // only `chat-completions` as its `recommended_api`. Sending what the endpoint documents.
-    api: 'openai-completions',
-    baseURL: 'https://opencode.ai/inference/go/openai/v1',
-    model: 'hy4-flash',
-    ...HY4_FLASH_CAPS,
-    // Same DeepSeek thinking DIALECT on the wire (`reasoning_content` replay, `max_tokens`), which
-    // is a separate question from which LEVELS exist — the levels come from the model's own table.
-    compat: { ...DEEPSEEK_THINKING_COMPAT },
-    headers: { ...OPENCODE_HEADERS },
-    /**
-     * The Go usage-window surface, same as the other OpenCode preset.
-     *
-     * ⚠️ It reports the shared Go allowance, not a per-model figure: every Go model draws from ONE
-     * allowance (`docs/console/go`: 「The paid models you use on Go share one allowance」). So this
-     * row answers "how much subscription is left", never "how much Hy4 specifically".
-     */
-    balance: { shape: 'opencode-windows' },
-    note: 'OpenCode Go · Hy4 Flash (model id is `hy4-flash`). Thinking levels are none/high only. '
-      + 'Usage windows are the SHARED Go allowance, not a per-model figure.',
   },
   ollama: {
     displayName: 'Ollama Cloud',
