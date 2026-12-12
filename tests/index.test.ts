@@ -44,12 +44,16 @@ interface Spy {
  */
 function fakeContext(
   options: {
-    services?: Array<'llm' | 'credentials' | 'webServer'>
+    services?: Array<'llm' | 'credentials' | 'webServer' | 'attachments'>
     keyValue?: string | undefined
     describe?: { configured: boolean; source?: string }
+    /** Receives every `readImageRequest` call so a test can assert the target it was handed. */
+    onReadImage?: (ref: unknown, target: Record<string, unknown>) => void
   } = {},
 ): { ctx: Context; spy: Spy } {
-  const services = new Set(options.services ?? ['llm', 'credentials', 'webServer'])
+  // `attachments` is composed by default because the real profile has it: a fake context that
+  // omits it silently exercises the "no attachment service" path instead of the one under test.
+  const services = new Set(options.services ?? ['llm', 'credentials', 'webServer', 'attachments'])
   const spy: Spy = { adapters: [], configurable: [], routes: [], credentialRefs: [] }
 
   const llm = {
@@ -85,6 +89,14 @@ function fakeContext(
   if (services.has('llm')) store.llm = llm
   if (services.has('credentials')) store.credentials = credentials
   if (services.has('webServer')) store.webServer = webServer
+  if (services.has('attachments')) {
+    store.attachments = {
+      readImageRequest: async (ref: unknown, target: Record<string, unknown>) => {
+        options.onReadImage?.(ref, target)
+        return { data: new Uint8Array([65, 66, 67]), mediaType: 'image/png' }
+      },
+    }
+  }
 
   const ctx = {
     ...store,
@@ -348,6 +360,51 @@ describe('credential seam', () => {
     } finally {
       delete process.env.ANY_DEEPSEEK_TEST_KEY
     }
+  })
+})
+
+describe('image request target (host seam)', () => {
+  /** One user message carrying one image block, as the harness delivers it. */
+  const imageRequest = () => ({
+    ...request(),
+    messages: [{
+      role: 'user' as const,
+      content: [
+        { type: 'text' as const, text: 'what is this' },
+        {
+          type: 'image' as const,
+          attachment: { attachmentId: 'att-1', mediaType: 'image/png', bytes: 10, width: 4, height: 4 },
+        },
+      ],
+    }],
+  })
+
+  /**
+   * 🔴 The field names here are the whole test.
+   *
+   * 0.3.0 renamed `maxBytes` → `maxImageBytes` and added `imageTargetBytes`. Our code kept sending
+   * the old name, the store rejected every read with "Image request maxImageBytes must be a positive
+   * integer", and the failure degraded to the text placeholder — so images silently stopped
+   * arriving while every gate stayed green. The type is now derived from the host, which makes that
+   * rename a compile error; this asserts the WIRE shape, which is what actually failed.
+   */
+  it('🔴 hands the store the 0.3.0 target shape, not the retired `maxBytes` name', async () => {
+    const targets: Array<Record<string, unknown>> = []
+    const { ctx, spy } = fakeContext({
+      onReadImage: (_ref, target) => targets.push(target),
+    })
+    apply(ctx, config({ usage: { enabled: false } }))
+    const adapter = spy.adapters[0]?.adapter as { stream: (o: unknown) => AsyncIterable<unknown> }
+    for await (const chunk of adapter.stream(imageRequest())) void chunk
+
+    expect(targets).toHaveLength(1)
+    const target = targets[0]!
+    expect(target).not.toHaveProperty('maxBytes')
+    expect(Number.isInteger(target.maxImageBytes)).toBe(true)
+    expect(Number(target.maxImageBytes)).toBeGreaterThan(0)
+    expect(Number.isInteger(target.imageTargetBytes)).toBe(true)
+    // The soft target may not exceed the hard one; the store encodes to fit the hard limit.
+    expect(Number(target.imageTargetBytes)).toBeLessThanOrEqual(Number(target.maxImageBytes))
   })
 })
 

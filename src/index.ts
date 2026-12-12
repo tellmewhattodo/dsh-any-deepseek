@@ -23,6 +23,7 @@ import { PluginConfigSchema, unwrap, unwrapChannels, type PluginConfigValue } fr
 import { advertisedRoutes, CHANNEL_PRESETS, PROVIDER_ROUTES, presetIds } from './presets.js'
 import { allChannels, resolveChannels } from './channels.js'
 import { AnyDeepSeekAdapter, PROVIDER_ID, PROVIDER_NAME, type HarnessImageRef } from './adapter.js'
+import type { HostImageRequestTarget } from './adapter.js'
 import { SupplyStatus, QuotaCooldown } from './failover.js'
 import { appendLedgerEntry, type LedgerEntry } from './usage-ledger.js'
 import { registerStatsRoutes, type WebServerLike } from './http.js'
@@ -50,6 +51,21 @@ export const Config = PluginConfigSchema
 
 /** Directory holding the ledger when the configuration does not name one. */
 export const DEFAULT_LEDGER_DIR = join('.dsh', 'any-deepseek')
+
+/**
+ * Request-image byte budget handed to `attachments.readImageRequest`.
+ *
+ * The host's own pi-ai adapter uses `1 MiB` as its hard per-image cap
+ * (`dsh-llm-pi-ai/src/config.ts:78`, `DEFAULT_REQUEST_IMAGE_MAX_BYTES`). Matching it rather than
+ * picking a bigger number keeps this route's images in the normal form the rest of the harness
+ * produces; a larger cap would send bytes other providers would have shrunk, and the relay would
+ * bill for the difference.
+ *
+ * The soft target equals the hard one because pi-ai exposes no separate soft target either
+ * (`README.md:101`: "pi exposes no separate soft-byte target").
+ */
+export const IMAGE_HARD_BYTES = 1024 * 1024
+export const IMAGE_SOFT_BYTES = IMAGE_HARD_BYTES
 
 /**
  * Resolve the harness home without importing a host package at runtime.
@@ -209,15 +225,22 @@ export function apply(ctx: Context, config: PluginConfigValue): void {
    * Without this path the model cannot receive an image no matter what `input` declares — which
    * was exactly this plugin's state until now, and why a screenshot the user sent never arrived.
    *
-   * The target bounds are the store's own normalization request, not a guess about the relay:
-   * 2048px keeps the harness's normal form, and the byte ceiling is the one the host's pi-ai
-   * adapter uses for the same purpose.
+   * 🔴 The target type is IMPORTED from the host, not restated.
+   *
+   * It used to be a hand copy (`{width, height, maxBytes}`), and the copy silently went stale:
+   * 0.3.0 renamed `maxBytes` to `maxImageBytes` and added `imageTargetBytes`. Because the copy was
+   * local, typecheck compared it against itself and stayed green while every real read failed with
+   * "Image request maxImageBytes must be a positive integer"; a failed read degrades to the text
+   * placeholder, so the whole feature vanished with no red anywhere. Importing the host's type is
+   * what makes `typecheck-host` able to catch the next rename by construction.
+   *
+   * ⚠️ `imageTargetBytes` is a soft target and must not exceed the hard `maxImageBytes`.
    */
   const readImage = async (ref: HarnessImageRef): Promise<{ data: string; mediaType: string } | undefined> => {
     const attachments = service<{
       readImageRequest?: (
         ref: HarnessImageRef,
-        target: { width: number; height: number; maxBytes: number },
+        target: HostImageRequestTarget,
       ) => Promise<{ data: Uint8Array; mediaType: string }>
     }>(ctx, 'attachments')
     if (attachments?.readImageRequest === undefined) {
@@ -233,7 +256,12 @@ export function apply(ctx: Context, config: PluginConfigValue): void {
       // (That is exactly how the first version of this code failed.)
       const stored = await attachments.readImageRequest(
         ref,
-        { width: 2048, height: 2048, maxBytes: 4 * 1024 * 1024 },
+        {
+          width: 2048,
+          height: 2048,
+          maxImageBytes: IMAGE_HARD_BYTES,
+          imageTargetBytes: IMAGE_SOFT_BYTES,
+        },
       )
       if (stored?.data === undefined) {
         console.warn(`[any-deepseek] 图片 ${ref.attachmentId} 读取结果为空`)

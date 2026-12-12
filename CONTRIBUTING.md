@@ -122,6 +122,43 @@ pnpm run build         # lib/index.js + lib/client.js
 3. **自写抽取器出错时不喊**。手写的 YAML 正则抽空了，用例照样绿。
    ⇒ 抽取要**如实落盘原文**再看，不要在抽取器里顺手「清洗」。
 
+## 判宿主契约只认 `typecheck-host`
+
+**本仓的 `typecheck` 是弱判据，`typecheck-host <ver>` 才是判宿主契约的那把尺。**
+
+它们不是「同一件事的两种跑法」，因为 `paths` 指向不同的宿主：
+
+- `typecheck` 对着本仓 `node_modules` 里的 devDeps 对账；
+- `typecheck-host` 把 `paths` 重定向到 `_tmp/host-<ver>/` 的解包快照。
+
+🔴 **实测过一次假绿**（`0.1.1` 的图片 P0）：`@deepseek-ai/dsh-attachment` 不在本仓
+`node_modules`（`dsh-llm` 只把它列在 dependency 里），于是它导出的 `ImageRequestTarget`
+在本地退化成 `any`。把 `readImageRequest` 的字段从 `maxImageBytes` 改回 0.2.x 的 `maxBytes`：
+**`typecheck` 照样绿，`typecheck-host` 精确红**。也就是说，改了宿主契约的那一半，
+本地那张量具从来不参与。
+
+### 由此推出的两条硬规矩
+
+1. **不要手抄宿主的类型形状。** 手抄的东西只会和自己一致 —— 它能恒绿，而线上在按真形状校验。
+   能推导就推导（`ReturnType<LlmAdapter['imageRequestTarget']>` 就是这么来的），
+   推导不了就 `import type`；两者都做不到时，**必须**加一条断言**真正发出去的那个对象**的用例。
+2. **判据里要有一个「来自宿主」的量。** 否则它测的是本仓对自己的一致性，
+   宿主一改名，全绿，功能消失。
+
+### 发布前的门禁顺序（`0.1.1` 起）
+
+```bash
+msm("any-deepseek-develop", ["typecheck"])                  # 本仓内部一致性
+msm("any-deepseek-develop", ["typecheck-host", "<宿主版本>"]) # ← 判宿主契约，不可省
+msm("any-deepseek-develop", ["test"])
+msm("any-deepseek-develop", ["build"])
+msm("any-deepseek-develop", ["pack-check"])
+```
+
+⚠️ **升级宿主后第一步就是 `typecheck-host <新版本>`**，而且**先把快照补齐**
+（`dsp-develop host-fetch <ver>`）。不完整的快照会伪造报错 —— 缺一个传递依赖，
+`skipLibCheck` 就把类型退化成 `any`，报出来的是「插件有隐式 any」而不是「快照缺件」。
+
 ## 截图怎么更新
 
 README 里的三张图来自 `scripts/screenshot-harness.tsx`，它渲染**真实面板组件**

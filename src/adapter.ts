@@ -244,6 +244,22 @@ export interface HarnessImageRef {
   name?: string
 }
 
+/**
+ * The host's own request-image target, DERIVED from `LlmAdapter.imageRequestTarget` rather than
+ * restated.
+ *
+ * 🔴 This existed as a hand copy (`{width, height, maxBytes}`) until 2026-12-13, and the copy went
+ * stale in exactly the way a copy does: 0.3.0 renamed `maxBytes` to `maxImageBytes` and added
+ * `imageTargetBytes`. Because the copy was local, our typecheck compared it against itself — green
+ * — while every real image read failed with "Image request maxImageBytes must be a positive
+ * integer" and silently degraded to the text placeholder. `typecheck-host` could not catch it
+ * either, since there was no host type in the chain at all.
+ *
+ * Deriving from the host's own method signature is what makes the next rename a COMPILE error:
+ * the shape is no longer something this repo can believe about the host, it is the host.
+ */
+export type HostImageRequestTarget = ReturnType<LlmAdapter['imageRequestTarget']>
+
 /** One finished call, as the adapter observed it. */
 interface CallOutcome {
   ok: boolean

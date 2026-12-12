@@ -8,6 +8,64 @@
 > （每个 release 提交对应那一版的内容）。正文本身未丢失，只是被并入了上方标题。
 > 工具已修（改为插入 + 集合包含判据），**但历史边界不予臆造回填** —— 猜一个边界比缺一个边界更坏。
 
+## v0.1.1
+
+### P0：`0.1.0` 把图片搞坏了——`ImageRequestTarget` 在 0.3.0 改了名，而我们是手抄它的
+
+owner 报单：「多模态支持有问题，图片不可用」「我图很小的，就是个截图，0.3.0 升级 然后你适配以后挂了」。
+
+**根因**（日志里直接读到，不是推断）：每张图都失败于
+
+```
+[any-deepseek] 读不到图片 sha256:…: Image request maxImageBytes must be a positive integer.
+```
+
+宿主 0.3.0 把 `ImageRequestTarget` 从 `{width, height, maxBytes}` 改成了
+`{width, height, maxImageBytes, imageTargetBytes}`。我们传的仍是 `maxBytes`，宿主读
+`target.maxImageBytes` 得到 `undefined` ⇒ 拒绝 ⇒ 我们的 `catch` 降级成文字占位符
+（`[an image was attached, but this route could not read its bytes]`）⇒ **用户看到的就是这一句**。
+
+**与图片大小、类型、渠道全部无关**：截图大小没到任何限制，是字段名。
+
+### 为什么四道门禁一道都没拦住
+
+这一格比 bug 本身值钱，因为它解释了一个"全绿却坏掉"的版本能发出去：
+
+| 门禁 | 为什么没红 |
+|---|---|
+| `typecheck` | `readImage` 的目标形状是**在 `src/index.ts` 里手抄的**。手抄的东西只会和自己一致 ⇒ 恒绿 |
+| `typecheck-host` | 同上：链路里**根本没有宿主的类型**，换哪份宿主快照都改变不了这个手抄体 |
+| `test`（443 条） | 一条都没断言过传给 `readImageRequest` 的 target。`collectImages` 的假件不检查参数 |
+| 真机 | 0.1.0 上线时我只验了「路由在、面板有内容、模型对」，**没有发一张图** |
+
+**判据**：能被一段本地副本满足的判据，不是关于宿主的判据。
+
+### 修法（两半，缺一不可）
+
+1. **类型改为从宿主推导**，不再手抄：
+
+   ```ts
+   export type HostImageRequestTarget = ReturnType<LlmAdapter['imageRequestTarget']>
+   ```
+
+   这样下一次改名是**编译错误**，不是线上故障。已用负控制验证：把字段改回 `maxBytes`
+   ⇒ `typecheck-host` 精确红 `'maxBytes' does not exist in type 'ImageRequestTarget'`。
+
+2. **补一条行为判据**（`tests/index.test.ts`），断言真正发出去的那个对象：
+   不得有 `maxBytes`、`maxImageBytes` 必须是正整数、`imageTargetBytes` 不得超过它。
+   负控制：改回旧字段 ⇒ **精确红 1 条**。
+
+⚠️ **字节额度也一并校正**：原硬编码 `4 MiB`，而宿主自己的 pi-ai 适配器用
+`1 MiB`（`dsh-llm-pi-ai/src/config.ts:78`）。对齐到 1 MiB，否则我们发出去的图比宿主别处
+产出的都大，中转按字节计费，多出来的是白花的钱。
+
+⚠️ **本地 `typecheck` 仍然是弱判据**：`@deepseek-ai/dsh-attachment` 不在本仓 `node_modules`
+（`dsh-llm` 只把它列在 dependency 里），所以本地那份 `ImageRequestTarget` 会退化成 `any`——
+实测把字段改回 `maxBytes`，本地 `typecheck` **照样绿**，而 `typecheck-host` 红。
+⇒ **判宿主契约只认 `typecheck-host`**，这一条已写进 CONTRIBUTING 的风险清单。
+
+443 用例 ✓ / typecheck 双半 ✓ / typecheck-host 双半 ✓ / build ✓ / pack-check ✓。
+
 ## v0.1.0
 
 ### 适配 DSH `0.3.0-rc.1`——版本线整体上移，**主动放弃 0.2.x**
