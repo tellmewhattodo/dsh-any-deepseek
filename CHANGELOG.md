@@ -8,6 +8,59 @@
 > （每个 release 提交对应那一版的内容）。正文本身未丢失，只是被并入了上方标题。
 > 工具已修（改为插入 + 集合包含判据），**但历史边界不予臆造回填** —— 猜一个边界比缺一个边界更坏。
 
+## v0.1.0
+
+### 适配 DSH `0.3.0-rc.1`——版本线整体上移，**主动放弃 0.2.x**
+
+宿主升到 `0.3.0-rc.1` 后本插件被**拒载**（`Config.listConfigs` 查回来 `entries: [], total: 0`，
+`/any-deepseek/channels` 取不到内容）。原因在声明面：`peerDependencies` 全是
+`^0.2.0-rc.1 || ^0.2.1-rc.1`，而宿主的 `Runtime` provider 原文写着版本校验的对象是
+「plugin `engines.dsh` ranges **and DSH peer dependencies**」——peer 参与校验，0.3.0 落在范围外。
+
+| 改了什么 | 改成 |
+|---|---|
+| `peerDependencies` / `devDependencies` 全部 `@deepseek-ai/*` | `^0.3.0-rc.1` / `0.3.0-rc.1` |
+| `@earendil-works/pi-ai` | `1.3.0` → `^1.9.0` |
+| `pnpm-workspace.yaml` 的 `minimumReleaseAgeExclude` | 同步到 `0.3.0-rc.1` |
+| `tsconfig.json` 的 ui-slots 映射 | `lib/types/index.d.ts` → `lib/types/client/index.d.ts` |
+
+**为什么是单档而不是双档**（被否决的方案：`^0.2.0 || ^0.3.0` 两边都认）：
+0.3.0 把 `dsh-client-ui-slots` 的文件布局**搬家**了（`lib/types/index.d.ts` →
+`lib/types/client/index.d.ts`），并且槽契约 augment 到 **`/client` 子路径**。
+两套布局互斥，一个 `paths` 写不出两边都对 ⇒ 双档只会在 0.2.x 上**装着、类型全绿、线上炸**。
+单档是明确的取舍：本插件从此只支持 0.3.x，`0.0.49` 是 0.2.x 用户的最后可用版本。
+
+**`pi-ai` 那次升版是修量具，不是修插件**：宿主自己的 `dsh-llm-pi-ai` 要 `^1.9.0`，
+而我们一直拿 `1.3.0` 对账 ⇒ 那条 typecheck 一直在"和一个不存在的宿主比"。绿灯不会变红，
+它只会继续绿着回答一个没人问的问题。
+
+### 测试夹具：`SlotCore` 从包根搬走了，但**不退回假件**
+
+宿主升级后有 8 条用例报红，**产品代码无错**，是夹具跟着宿主搬家。三步都踩过：
+
+| 写 `import … from` | 报什么 | 实际是什么 |
+|---|---|---|
+| `@deepseek-ai/dsh-client-ui-slots`（包根 `.`） | `SlotCore is not a constructor` | 包根运行时指向 `lib/index.js`，那里只有 Client 行的空 `apply` |
+| `@deepseek-ai/dsh-client-ui-slots/client` | `window is not defined` | 那是 `window.__ModuleLoader__.load({…})` 的浏览器加载器包装，导出进加载器而非 ESM 命名空间 |
+| `@deepseek-ai/dsh-client-ui-slots/src/client/index.ts` | ✅ | 包 `exports` 开放了 `./src/*`；`src/client/` 三份文件全是 `import type`，无浏览器依赖 |
+
+⛔ **没有退回手写假 `SlotCore`**：本文件的存在理由写在它自己的头注释里——假实现由同一个想错的人
+写，会同意同一个 bug。走源码入口还附带一个好处：它比 `lib/` 的打包产物更接近"宿主此刻的规则"。
+
+### 产品代码零改动（这一版只动配置与夹具）
+
+`src/` 下 8 处 `dsh-client-ui-slots` 引用**全是 `import type`**（`SlotCore` 只在测试里被实例化）。
+那四条"`settings.section` 不满足槽契约"的红读起来像"设置槽被删了"，但槽在
+`contract/slots.d.ts` 里一个不少——是**模块身份分裂**（augment 到 `/client`、我们读裸名），
+改 `paths` 让两个说明符落到同一个文件即可，不需要改源码。
+
+⚠️ **两半不同步的老窗口仍在用**：配置与夹具的改动让 node half 字节变了 ⇒ 装机后**必须重启宿主**，
+只刷新浏览器是不够的。
+
+⚠️ **这条绿灯的性质**：`typecheck-host 0.3.0-rc.1` 只说明「类型面对得上」。真机能不能加载、
+面板有没有内容，是另一件事，要装机重启后取读数才判。442 用例 ✓ / typecheck 双半 ✓ /
+typecheck-host 双半 ✓ / build ✓ / pack-check ✓。
+
 ## v0.0.49
 
 ### 注释收尾：代码里不再有"现在时"的 Hy4

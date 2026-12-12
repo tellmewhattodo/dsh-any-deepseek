@@ -33,6 +33,11 @@ to switch — and usage is booked per real upstream, so you can see what each on
 
 ## Install
 
+**Requires DSH `^0.3.0-rc.1`** (from plugin `0.1.0`). The host version-checks peer dependencies, so on
+0.2.x the plugin is not loaded — **silently**: no error, the **Any DeepSeek** section simply never
+appears in Settings. Still on 0.2.x? Install `dsh-any-deepseek@0.0.49`, the last version that
+supports it.
+
 Requires DeepSeek Harness to be installed already. In a terminal:
 
 ```bash

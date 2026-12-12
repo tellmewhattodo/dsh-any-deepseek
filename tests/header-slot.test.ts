@@ -37,7 +37,18 @@
  */
 
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { SlotCore } from '@deepseek-ai/dsh-client-ui-slots'
+// 🔴 0.3.0-rc.1（2026-12-13）：`SlotCore` 已经从**包根**搬走，且搬到了不能直接 `import` 的地方。
+//
+//   · 包根 `.` 运行时解析到 `lib/index.js` —— 那里只有 Client 行的空 `apply`，**没有 SlotCore**；
+//   · `./client` 解析到 `lib/client.js` —— 那是 `window.__ModuleLoader__.load({…})` 的**浏览器加载器包装**，
+//     它的导出进的是加载器，不是 ESM 命名空间（在 Node 里 import 会直接 `window is not defined`）。
+//
+// ⇒ 从前 `import { SlotCore } from '@deepseek-ai/dsh-client-ui-slots'` 能拿到真类，现在拿不到了。
+// 本文件存在的理由就是**用真的 SlotCore**（注释原文：假实现由同一个想错的人写，会同意同一个 bug），
+// 所以⛔ 不退回假件，而是走包自己开放的源码入口（`exports["./src/*"]`）。
+// `src/client/` 三份文件全是 `import type` ⇒ 无浏览器依赖，可在 Node 里直接跑。
+// 附带好处：它比 `lib/` 的打包产物更接近"宿主此刻的规则"。
+import { SlotCore } from '@deepseek-ai/dsh-client-ui-slots/src/client/index.ts'
 
 /**
  * The declaration chain the host actually walks, reduced to the keys this plugin cares about.

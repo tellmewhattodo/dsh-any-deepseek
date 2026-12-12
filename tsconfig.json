@@ -38,8 +38,21 @@
       "@deepseek-ai/dsh-util-values": ["node_modules/@deepseek-ai/dsh-util-values"],
       "@deepseek-ai/dsh-client-ui-settings": ["node_modules/@deepseek-ai/dsh-client-ui-settings/lib/types/client/index.d.ts"],
       "@deepseek-ai/dsh-client-ui-settings/client": ["node_modules/@deepseek-ai/dsh-client-ui-settings/lib/types/client/index.d.ts"],
-      "@deepseek-ai/dsh-client-ui-slots": ["node_modules/@deepseek-ai/dsh-client-ui-slots/lib/types/index.d.ts"],
+      // 🔴 0.3.0-rc.1（2026-12-13）：**文件布局本身搬家了** ——
+      //   0.2.x 是 `lib/types/index.d.ts`，0.3.0 是 `lib/types/client/index.d.ts`。
+      //   只改裸名、不改 `/client` 别名，会造成**模块身份分裂**：槽契约 augment 到
+      //   `@deepseek-ai/dsh-client-ui-slots/client`，而本插件从裸名取 `SlotMap`
+      //   ⇒ 增强合并不进去 ⇒ 报「'settings.section' does not satisfy …」，
+      //   读起来像"设置槽被删了"，而槽在 `contract/slots.d.ts` 里一个个都还在。
+      //   `package.json` 的 `.` 与 `./client` 指向**同一个文件**，故这是别名，不改语义。
+      "@deepseek-ai/dsh-client-ui-slots": ["node_modules/@deepseek-ai/dsh-client-ui-slots/lib/types/client/index.d.ts"],
+      "@deepseek-ai/dsh-client-ui-slots/client": ["node_modules/@deepseek-ai/dsh-client-ui-slots/lib/types/client/index.d.ts"],
       "@deepseek-ai/dsh-client-store": ["node_modules/@deepseek-ai/dsh-client-store/lib/types/index.d.ts"],
+      // `src/client/index.ts` 确实 `import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'`
+      // （只为触发它那边对 Slots 的声明合并）。此前**没有** paths 条目 ⇒ 该 import 走 node_modules，
+      // 于是 `typecheck-host` 把宿主升上去时**这一格从来没被对账过**。就地补上。
+      "@deepseek-ai/dsh-client-ui-conversation": ["node_modules/@deepseek-ai/dsh-client-ui-conversation/lib/types/client/index.d.ts"],
+      "@deepseek-ai/dsh-client-ui-conversation/client": ["node_modules/@deepseek-ai/dsh-client-ui-conversation/lib/types/client/index.d.ts"],
       "@deepseek-ai/dsh-client-ui-renderer": ["node_modules/@deepseek-ai/dsh-client-ui-renderer/lib/types/index.d.ts"],
       "@deepseek-ai/dsh-api-remotes": ["node_modules/@deepseek-ai/dsh-api-remotes"],
       "@deepseek-ai/dsh-api-remotes/client": ["node_modules/@deepseek-ai/dsh-api-remotes/lib/types/client/index.d.ts"],
