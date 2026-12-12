@@ -125,17 +125,21 @@ export const ADVERTISED_MODEL_NAME = 'DeepSeek V4.1 Flash'
 /**
  * One registration unit: a provider route, the ONE model it exposes, and that model's facts.
  *
- * ## Why a provider per model rather than two entries in one picker (owner, 2026-12-01)
+ * ⚠️ **This section records WHY the route axis exists; the second route that demonstrated it
+ * (`Any Hy`) was removed 2026-12-12.** The reasoning is kept because it is not about Hy4 — it is
+ * about the shape, and it is what a future route must not rediscover the hard way.
  *
- * Owner ruling: 「我觉得我们多注册一个provider，叫 Any Hy 好像就行了」. That is the right shape for a
- * measured reason, not a cosmetic one — **the model id a caller selects never reaches routing**.
- * `stream()` resolves the serving channel from `current` alone and `buildPiModel()` substitutes
- * each channel's own `model`; `options.model` is read for nothing but echo. So a second entry in
- * the SAME provider's model list would be a control that changes no behaviour: the user picks
- * "Hy4 flash", the request still goes out as whatever the channel's `model` spells, and the only
- * visible difference would be a name in the composer. Adding a provider instead makes the choice
- * real, because `GenerateOptions.provider` DOES reach the adapter on every request
- * (`dsh-llm/lib/types/types.d.ts:508`), so the adapter can filter channels by it.
+ * ## Why a provider per model rather than two entries in one picker
+ *
+ * Owner ruling (2026-12-01, while Hy4 existed): 「我觉得我们多注册一个provider，叫 Any Hy 好像就行了」.
+ * That was the right shape for a measured reason, not a cosmetic one — **the model id a caller
+ * selects never reaches routing**. `stream()` resolves the serving channel from `current` alone
+ * and `buildPiModel()` uses each channel's own `model`; `options.model` is read for nothing but
+ * echo. So a second entry in the SAME provider's model list would be a control that changes no
+ * behaviour: the user picks another name, the request still goes out as whatever the channel's
+ * `model` spells, and the only visible difference would be a name in the composer. Adding a
+ * provider instead makes the choice real, because `GenerateOptions.provider` DOES reach the
+ * adapter on every request (`dsh-llm/lib/types/types.d.ts:508`), so channels can be filtered by it.
  *
  * The host leaves this seam open on purpose: `registerAdapter(providers: string[], adapter)`
  * takes an ARRAY (`dsh-llm/lib/types/index.d.ts:262`). One adapter instance can therefore serve

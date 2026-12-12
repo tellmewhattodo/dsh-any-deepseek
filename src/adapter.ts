@@ -162,8 +162,8 @@ export const PROVIDER_RETRY_POLICY: ResolvedRetryPolicy = Object.freeze({
  * the panel writes the field, and treating that as a negative capability is how the picker broke
  * with `INVALID_MODEL_REASONING` in the first place.
  *
- * ⚠️ **The fallback is the ROUTE's table, not DeepSeek's.** Hy4 Flash accepts `none`/`high` only;
- * inheriting the DeepSeek table for it would offer `medium` to a caller whose upstream refuses it.
+ * ⚠️ **The fallback is the ROUTE's table, not one global set of levels.** Each route describes its
+ * own model, so inheriting another route's table would offer a level that upstream refuses.
  * The route is derived from the channel's wire model id, so this holds even for a custom channel
  * that names no preset.
  * @param channel - the selected channel, when there is one.
@@ -175,10 +175,9 @@ export function effectiveReasoningEfforts(
 ): Record<string, string | null> {
   const declared = channel?.reasoningEfforts
   if (declared !== undefined && Object.keys(declared).length > 0) return declared
-  // 🔴 The ROUTE wins over the channel's model id when one is given: a Go channel stores
-  // `deepseek-v4.1-flash` but may be dispatched as Hy4 Flash, whose table is `none`/`high`.
-  // Resolving by the stored model would advertise `low`/`medium`/`max` to a caller whose upstream
-  // refuses them — the exact defect this function's fallback exists to prevent.
+  // 🔴 The ROUTE wins over the channel's model id when one is given. Resolving by the stored model
+  // instead would advertise levels the caller's upstream refuses — the exact defect this function's
+  // fallback exists to prevent.
   if (route !== undefined) return route.caps.reasoningEfforts
   return routeForChannel(channel ?? {}).caps.reasoningEfforts
 }
@@ -895,12 +894,12 @@ export class AnyDeepSeekAdapter extends LlmAdapter {
 
   override providerInfo(provider: string): LlmProviderInfo {
     /**
-     * 🔴 The name comes from the ROUTE, not from this plugin's first route.
+     * 🔴 The name comes from the ROUTE, not from a constant, and it survives that route's removal.
      *
-     * Returning `PROVIDER_NAME` unconditionally was correct while there was one route. With two,
-     * it would label `any-hy` as "Any DeepSeek" in every provider selector — the user would pick
-     * Hy4 Flash and see DeepSeek's name on it. Falls back to the plugin name for an id we do not
-     * recognise (an old saved selection), so the answer is never blank.
+     * Returning the plugin name unconditionally was correct while there was one route; once a
+     * second existed it mislabelled every selector entry. The second route is gone (2026-12-12),
+     * but the rule stays because a saved selection can still name it: an id we do not recognise
+     * falls back to the plugin name, so the answer is never blank.
      */
     return { id: provider, name: providerRoute(provider)?.name ?? PROVIDER_NAME }
   }
@@ -974,8 +973,8 @@ export class AnyDeepSeekAdapter extends LlmAdapter {
      * decision 26: a provider that vanishes when unconfigured looks exactly like one that is not
      * installed, and that is precisely when the user is trying to set it up.
      *
-     * ⚠️ `inputModalities` is per route, not global: Hy4 Flash and DeepSeek V4.1 Flash agree today,
-     * but a route-level table is the only shape that stays true if they ever diverge.
+     * ⚠️ `inputModalities` is per route, not global: routes agree today, but a route-level table is
+     * the only shape that stays true if they ever diverge.
      */
     return [{
       provider,
@@ -1101,12 +1100,15 @@ export class AnyDeepSeekAdapter extends LlmAdapter {
     // name from a previous list cannot appear in the panel mid-request.
     supply.status.bind(supply.members)
     /**
-     * 🔴 **Filter by the route the caller dispatched to — this is what makes a second provider a
-     * real choice.** `options.provider` is the registered route the harness picked
-     * (`dsh-llm/lib/types/types.d.ts:508`), so `any-hy` narrows the eligible channels to those
-     * whose wire model is Hy4 Flash. Without this line the picker would change a title and route
-     * exactly the same requests, which is the defect class this repo keeps paying for: a control
-     * that reports a choice it never applies.
+     * 🔴 **Filter by the route the caller dispatched to.** `options.provider` is the registered
+     * route the harness picked (`dsh-llm/lib/types/types.d.ts:508`), so each route narrows the
+     * eligible channels to the ones that serve ITS model. Without this line the picker would change
+     * a title and route exactly the same requests, which is the defect class this repo keeps paying
+     * for: a control that reports a choice it never applies.
+     *
+     * ⚠️ With one route (the second was removed 2026-12-12) this filter currently admits everything
+     * the fallback claims, and is kept because removing it would silently reinstate the defect if a
+     * route is ever added back.
      *
      * ⚠️ Filtering happens BEFORE selection, so `current` keeps its single meaning ("which
      * channel is live") and a route can only exclude channels, never elect one behind the user's
@@ -1171,8 +1173,8 @@ export class AnyDeepSeekAdapter extends LlmAdapter {
      *
      * 🔴 **Filtered by ROUTE as well** (same reason as the head selection). A group may legitimately
      * mix models — the user's priority order is about accounts, not about models — so without this
-     * an `any-hy` request that fell back would continue onto a DeepSeek channel and answer with a
-     * different model than the one the caller selected. The safety net exists to keep TOKENS
+     * a fallback from one route's channel could continue onto a channel serving a DIFFERENT model,
+     * answering with something the caller did not select. The safety net exists to keep TOKENS
      * flowing, not to silently swap the model.
      */
     const groupFallback: readonly ResolvedChannel[] = fromGroup
@@ -1408,9 +1410,9 @@ export class AnyDeepSeekAdapter extends LlmAdapter {
   /**
    * The channel that will serve the next request **for one provider route**.
    *
-   * 🔴 This is what makes the second provider a real axis instead of a label. Without the filter,
-   * selecting `any-hy` in the model picker would still route to whatever channel `current` names —
-   * so the user's choice would change the composer's title and nothing else.
+   * 🔴 Reading metadata through the route keeps the answer honest when several routes exist. With
+   * one route (today, after the 2026-12-12 removal) this is nearly a pass-through; it stays because
+   * dropping it would quietly make a future second route a title with no effect.
    *
    * ## Why filtering, rather than a second `current`
    *
@@ -1431,11 +1433,10 @@ export class AnyDeepSeekAdapter extends LlmAdapter {
     const supply = this.deps.supply()
     const selection = selectChannel(eligible, this.deps.current(), supply.members)
     /**
-     * ⚠️ The configured selection may name a channel that serves a DIFFERENT route (the user is on
-     * `any-deepseek` with `current` pointing at a DeepSeek channel, then switches the picker to
-     * `any-hy`). In that case `selectChannel` fails with `CHANNEL_UNKNOWN` — correct for routing a
-     * request, but wrong for reading metadata, where a fallback tells the composer what this route
-     * can actually do. So metadata falls back to the first eligible channel.
+     * ⚠️ The configured selection may name a channel that serves a DIFFERENT route than the one
+     * being asked about. In that case `selectChannel` fails with `CHANNEL_UNKNOWN` — correct for
+     * routing a request, but wrong for reading metadata, where a fallback tells the composer what
+     * this route can actually do. So metadata falls back to the first eligible channel.
      */
     if (selection.ok) return selection.channel
     return eligible[0]
