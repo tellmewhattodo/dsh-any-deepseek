@@ -476,20 +476,101 @@ export async function collectImages(
 }
 
 /**
+ * One emitted block's replay metadata, aligned with the assistant message's block positions.
+ *
+ * Only the reasoning signature is consumed today; the other entries exist so `blocks` stays
+ * index-aligned with durable content, which the host enforces when it prunes blocks.
+ */
+type BlockReplay =
+  | { type: 'text' }
+  | { type: 'reasoning'; thinkingSignature?: string }
+  | { type: 'tool-call' }
+
+/**
+ * Read the adapter-private replay envelope stored on a durable assistant message.
+ *
+ * The host keeps `source.replayState` opaque. Only this adapter writes and reads it, so the
+ * shape stays local instead of becoming a second contract the host would have to agree with.
+ * @param replayState - the host-stored value, of unknown shape.
+ * @returns the recorded wire api and per-block metadata, when well-formed.
+ */
+function readReplayState(replayState: unknown): { api?: string; blocks?: readonly unknown[] } | undefined {
+  if (typeof replayState !== 'object' || replayState === null) return undefined
+  const envelope = replayState as { response?: unknown; blocks?: unknown }
+  const response = typeof envelope.response === 'object' && envelope.response !== null
+    ? envelope.response as { api?: unknown }
+    : undefined
+  return {
+    ...typeof response?.api === 'string' ? { api: response.api } : {},
+    ...Array.isArray(envelope.blocks) ? { blocks: envelope.blocks } : {},
+  }
+}
+
+/**
+ * Whether a durable assistant message came through this adapter on the current wire.
+ *
+ * The durable source names the route and advertised model, not the channel's wire spelling,
+ * so identity is decided by route + recorded wire api. A message from before replay metadata
+ * existed has no wire api; it is replayable only on the completions wire, where a thinking
+ * block's field-name signature is honest rather than fabricated.
+ */
+function replayableFor(
+  source: { provider: string },
+  replay: { api?: string } | undefined,
+  piModel: Pick<Model<Api>, 'api' | 'provider'> | undefined,
+): boolean {
+  if (piModel === undefined || source.provider !== piModel.provider) return false
+  if (replay?.api !== undefined) return replay.api === piModel.api
+  return piModel.api === 'openai-completions'
+}
+
+/**
  * Translate one harness request into a pi-ai context.
  *
  * @param options - the harness request.
  * @param images - image bytes collected by {@link collectImages}; omitted for a text-only request.
+ * @param piModel - the pi-ai model this request is dispatched to. Required for history replay:
+ *   pi-ai drops a thinking block unless the assistant message names the same provider/api/model,
+ *   and its replay path only emits `reasoning_content` when a thinking block carries a field
+ *   signature. Without the model, history is converted provider-neutrally (thinking dropped).
  * @returns a pi-ai context plus the one-shot system prompt, when the caller set one.
  */
-export function toPiContext(options: GenerateOptions, images?: ImageBytes): PiContext {
+export function toPiContext(
+  options: GenerateOptions,
+  images?: ImageBytes,
+  piModel?: Pick<Model<Api>, 'api' | 'provider' | 'id'>,
+): PiContext {
+  // DeepSeek's API requires history `reasoning_content` when the request carries tools, and
+  // ignores it otherwise — so replay metadata is attached only to tool-carrying requests.
+  const toolsPresent = (options.tools?.length ?? 0) > 0
   const messages = options.messages.map((message) => {
     if (message.role === 'assistant') {
+      const source = message.source
+      const replay = readReplayState(source.replayState)
+      const sameWire = replayableFor(source, replay, piModel)
       return {
         role: 'assistant' as const,
-        content: message.content.map((block) => {
+        content: message.content.map((block, blockIndex) => {
           if (block.type === 'text') return { type: 'text' as const, text: block.text }
-          if (block.type === 'reasoning') return { type: 'thinking' as const, thinking: block.text }
+          if (block.type === 'reasoning') {
+            const replayBlock = sameWire && replay?.blocks !== undefined ? replay.blocks[blockIndex] : undefined
+            const recorded = replayBlock !== null && typeof replayBlock === 'object'
+              ? (replayBlock as { thinkingSignature?: unknown }).thinkingSignature
+              : undefined
+            // An old message has no recorded signature. For the completions wire the field name
+            // itself is the signature pi-ai expects, so the reasoning text still replays; other
+            // wires need a real provider signature and are left unsigned rather than fabricated.
+            const thinkingSignature = toolsPresent && sameWire
+              ? typeof recorded === 'string' && recorded.length > 0
+                ? recorded
+                : piModel?.api === 'openai-completions' ? 'reasoning_content' : undefined
+              : undefined
+            return {
+              type: 'thinking' as const,
+              thinking: block.text,
+              ...thinkingSignature === undefined ? {} : { thinkingSignature },
+            }
+          }
           if (block.type === 'tool-call') {
             return {
               type: 'toolCall' as const,
@@ -502,9 +583,9 @@ export function toPiContext(options: GenerateOptions, images?: ImageBytes): PiCo
           // of its own; it is dropped rather than turned into text the model would misread.
           return undefined
         }).filter((block): block is NonNullable<typeof block> => block !== undefined),
-        api: '' as Api,
-        provider: PROVIDER_ID,
-        model: options.model,
+        api: (sameWire && piModel !== undefined ? piModel.api : '') as Api,
+        provider: sameWire && piModel !== undefined ? piModel.provider : source.provider,
+        model: sameWire && piModel !== undefined ? piModel.id : source.model,
         usage: emptyUsage(),
         stopReason: 'stop' as const,
         timestamp: 0,
@@ -671,21 +752,31 @@ export async function* toStreamChunks(
   let nextIndex = 0
   const toolNames = new Map<number, string>()
   const toolIds = new Map<number, string>()
+  /**
+   * Replay metadata in emitted-block order.
+   *
+   * The host aligns `replayState.blocks` with the assistant message positions and discards the
+   * whole envelope when the lengths differ, so an entry is pushed exactly when a block starts.
+   */
+  const replayBlocks: BlockReplay[] = []
 
   for await (const event of events) {
     switch (event.type) {
       case 'text_start': {
         const index = reserve(event.contentIndex)
+        replayBlocks[index] = { type: 'text' }
         yield { type: 'block-start', index, blockType: 'text' }
         break
       }
       case 'thinking_start': {
         const index = reserve(event.contentIndex)
+        replayBlocks[index] = { type: 'reasoning' }
         yield { type: 'block-start', index, blockType: 'reasoning' }
         break
       }
       case 'toolcall_start': {
         const index = reserve(event.contentIndex)
+        replayBlocks[index] = { type: 'tool-call' }
         // The id and name only become authoritative at `toolcall_end`; a placeholder here
         // keeps the harness's block-open/close pairing valid, and the close carries the truth.
         toolIds.set(event.contentIndex, `call-${event.contentIndex}`)
@@ -727,6 +818,14 @@ export async function* toStreamChunks(
       case 'thinking_end': {
         const index = indexOf.get(event.contentIndex)
         if (index !== undefined) {
+          // pi-ai records the wire field name (or provider signature) on the partial block.
+          // That signature is what lets the next request replay this reasoning instead of
+          // sending an empty `reasoning_content`.
+          const block = event.partial.content[event.contentIndex] as { thinkingSignature?: unknown } | undefined
+          const recorded = block?.thinkingSignature
+          if (typeof recorded === 'string' && recorded.length > 0) {
+            replayBlocks[index] = { type: 'reasoning', thinkingSignature: recorded }
+          }
           yield { type: 'block-end', index, block: { type: 'reasoning', text: event.content } }
         }
         break
@@ -755,7 +854,18 @@ export async function* toStreamChunks(
         sawUsage = true
         yield { type: 'usage', usage }
         onOutcome({ ok: true, usage })
-        yield { type: 'finish', reason: finishReason(event.reason) }
+        yield {
+          type: 'finish',
+          reason: finishReason(event.reason),
+          replayState: {
+            response: {
+              api: event.message.api,
+              provider: event.message.provider,
+              model: event.message.model,
+            },
+            blocks: replayBlocks,
+          },
+        }
         return
       }
       case 'error': {
@@ -1306,7 +1416,7 @@ export class AnyDeepSeekAdapter extends LlmAdapter {
           // the attachment store is not. Skipping this step is what made "the model can see images"
           // false while the panel said the model was multimodal.
           const images = await collectImages(options, this.deps.readImage)
-          const events = models.streamSimple(model, toPiContext(options, images), streamOptions)
+          const events = models.streamSimple(model, toPiContext(options, images, model), streamOptions)
           for await (const chunk of toStreamChunks(events, (observed) => { outcome = observed })) {
             if (chunk.type === 'finish') {
               // The terminal chunk is NOT forwarded yet: an error that arrives before any content

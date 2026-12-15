@@ -8,6 +8,42 @@
 > （每个 release 提交对应那一版的内容）。正文本身未丢失，只是被并入了上方标题。
 > 工具已修（改为插入 + 集合包含判据），**但历史边界不予臆造回填** —— 猜一个边界比缺一个边界更坏。
 
+## v0.1.2
+
+### 思考回传：把历史 `reasoning_content` 按 DeepSeek 文档合规地送回模型
+
+**根因（两条，缺一都不通）**：
+
+1. `toPiContext` 把每条历史 assistant 消息的模型身份写成 `api: ''`、`model: options.model`。
+   pi-ai 的 `transformMessages` 按 `provider + api + model` 判「同模型」，不匹配就把 thinking 块
+   **整段丢掉**——所以签名补了也到不了 wire。
+2. 我们从不带签名：`thinking_end` 只发 `{type:'reasoning', text}`，`finish` 不发 `replayState`，
+   于是 pi-ai 的 `resolveReasoningReplay` 拿不到 field 型签名，wire 上只塞空串 `reasoning_content: ""`。
+
+**为什么这是问题**：DeepSeek 文档明确——请求**带 `tools`** 时，历史轮次的 `reasoning_content`
+必须完整回传，否则 400；不带 `tools` 时无需回传，传了也会被忽略。我们每轮都带 tools。
+不回传还有第二个后果：宿主 `dsh-token-meter` 的估价器按「durable 文本会发出」计，于是一直高估
+~2 倍，触发 `compaction-basic` 在真 prompt 只有 ~34 万时就压缩。
+
+**修法**（`src/adapter.ts`，两处）：
+
+- `toPiContext` 新增 `piModel` 参数：同路由的 assistant 消息恢复真实 `api/provider/model` 身份；
+  带 tools 时给 thinking 块补签名——优先读 `source.replayState.blocks[].thinkingSignature`，
+  旧消息（无 replayState）在 completions 线上回退到 `'reasoning_content'`（该字段名就是 pi-ai 的签名）；
+  其他协议需要真实 provider 签名，不伪造。
+- `toStreamChunks` 按 emitted block 顺序记录 `replayState.blocks`（text / reasoning+签名 / tool-call），
+  并在 `finish` 带上 `replayState: { response, blocks }`，宿主 `BlockAssembler` 会块对齐并持久化。
+
+**判据（6 条新用例，含 3 条 wire 级）**：字段签名+模型身份、无 tools 不附签名、
+优先 replayState 里记录的签名、异 provider 不带签名、经宿主 `BlockAssembler` 往返后
+`convertMessages` 出非空 `reasoning_content`、**真实 HTTP 出站 body 里 `reasoning_content === 'THINK-ONE'`**。
+负控制：把 `api` 改回 `''` ⇒ 精确红 2 条；把签名回退去掉 ⇒ 精确红 4 条。
+**451 用例 ✓ / typecheck 双半 ✓ / typecheck-host 0.3.0-rc.1 双半 ✓ / build ✓ / pack-check ✓**。
+
+⚠️ **后果（owner 已认下）**：回传后历史 reasoning 真实进上下文，prompt 会变大，
+压缩可能在真实阈值处发生——那是正常压缩，不是缺陷。`deepseek-official` 的 responses 线
+只在拿得到真实签名时回放；旧消息不伪造 Responses reasoning item。
+
 ## v0.1.1
 
 ### P0：`0.1.0` 把图片搞坏了——`ImageRequestTarget` 在 0.3.0 改了名，而我们是手抄它的

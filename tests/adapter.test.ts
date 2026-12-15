@@ -214,7 +214,7 @@ describe('toStreamChunks', () => {
     expect(chunks.map((chunk) => chunk.type)).toEqual([
       'block-start', 'text-delta', 'text-delta', 'block-end', 'usage', 'finish',
     ])
-    expect(chunks.at(-1)).toEqual({ type: 'finish', reason: { kind: 'stop' } })
+    expect(chunks.at(-1)).toMatchObject({ type: 'finish', reason: { kind: 'stop' } })
     expect(outcome).toMatchObject({ ok: true, usage: { inputTokens: 10, outputTokens: 2 } })
   })
 
@@ -248,12 +248,12 @@ describe('toStreamChunks', () => {
       index: 0,
       block: { type: 'tool-call', id: 'call_1', name: 'read', arguments: '{"a":1}' },
     })
-    expect(chunks.at(-1)).toEqual({ type: 'finish', reason: { kind: 'tool-calls' } })
+    expect(chunks.at(-1)).toMatchObject({ type: 'finish', reason: { kind: 'tool-calls' } })
   })
 
   it('maps a length stop to max-tokens', async () => {
     const { chunks } = await drive([{ type: 'done', reason: 'length', message: message() }])
-    expect(chunks.at(-1)).toEqual({ type: 'finish', reason: { kind: 'max-tokens' } })
+    expect(chunks.at(-1)).toMatchObject({ type: 'finish', reason: { kind: 'max-tokens' } })
   })
 
   it('turns an error event into a terminal failure with a normalized code', async () => {
@@ -881,6 +881,208 @@ describe('opencode session header', () => {
     expect(opencodeSessionId(undefined)).toBe(OPENCODE_SESSION_FALLBACK)
     expect(opencodeSessionId('')).toBe(OPENCODE_SESSION_FALLBACK)
     expect(opencodeSessionId('   ')).toBe(OPENCODE_SESSION_FALLBACK)
+  })
+})
+
+describe('reasoning replay on the wire', () => {
+  // DeepSeek's API requires history `reasoning_content` when the request carries tools, and
+  // ignores it otherwise. pi-ai only emits it when the thinking block carries a field signature
+  // AND the assistant message names the model that produced it — both were missing here.
+  const piModel = () => buildPiModel(channel({ api: 'openai-completions' }), routeById('any-deepseek'))
+
+  const assistantTurn = (overrides: Record<string, unknown> = {}): Record<string, unknown> => ({
+    role: 'assistant',
+    content: [
+      { type: 'reasoning', text: 'THINK-ONE' },
+      { type: 'text', text: 'answer' },
+    ],
+    source: { kind: 'model', provider: PROVIDER_ID, model: ADVERTISED_MODEL_ID },
+    ...overrides,
+  })
+
+  const request = (tools: unknown[], message: Record<string, unknown> = assistantTurn()): Record<string, unknown> => ({
+    provider: PROVIDER_ID,
+    model: ADVERTISED_MODEL_ID,
+    messages: [message],
+    tools,
+  })
+
+  const tool = { name: 'grep', description: 'search', parameters: {} }
+
+  it('🔴 attaches the field signature and the emitting model identity when tools are present', () => {
+    const context = toPiContext(request([tool]) as never, undefined, piModel())
+    const assistant = context.messages[0] as unknown as {
+      api: string
+      model: string
+      content: Array<Record<string, unknown>>
+    }
+    expect(assistant.api).toBe('openai-completions')
+    expect(assistant.model).toBe(piModel().id)
+    expect(assistant.content[0]).toMatchObject({ type: 'thinking', thinkingSignature: 'reasoning_content' })
+  })
+
+  it('does NOT attach a signature without tools (the API ignores reasoning_content there)', () => {
+    const context = toPiContext(request([]) as never, undefined, piModel())
+    const assistant = context.messages[0] as unknown as { content: Array<Record<string, unknown>> }
+    expect(assistant.content[0]).toEqual({ type: 'thinking', thinking: 'THINK-ONE' })
+  })
+
+  it('prefers the signature recorded in replayState over the field-name fallback', () => {
+    const recorded = assistantTurn({
+      source: {
+        kind: 'model',
+        provider: PROVIDER_ID,
+        model: ADVERTISED_MODEL_ID,
+        replayState: {
+          response: { api: 'openai-completions', provider: PROVIDER_ID, model: 'x' },
+          blocks: [{ type: 'reasoning', thinkingSignature: 'recorded-sig' }, { type: 'text' }],
+        },
+      },
+    })
+    const context = toPiContext(request([tool], recorded) as never, undefined, piModel())
+    const assistant = context.messages[0] as unknown as { content: Array<Record<string, unknown>> }
+    expect(assistant.content[0]).toMatchObject({ thinkingSignature: 'recorded-sig' })
+  })
+
+  it('🔴 a message from another provider keeps no replay signature (same-model check)', () => {
+    const foreign = assistantTurn({ source: { kind: 'model', provider: 'other-provider', model: 'm' } })
+    const context = toPiContext(request([tool], foreign) as never, undefined, piModel())
+    const assistant = context.messages[0] as unknown as { provider: string; content: Array<Record<string, unknown>> }
+    expect(assistant.provider).toBe('other-provider')
+    expect(assistant.content[0]).toEqual({ type: 'thinking', thinking: 'THINK-ONE' })
+  })
+
+  it('🔴 the wire body actually carries the reasoning text back', async () => {
+    const { convertMessages } = await import('@earendil-works/pi-ai/api/openai-completions')
+    const model = piModel()
+    const context = toPiContext(request([tool]) as never, undefined, model)
+    const wire = convertMessages(
+      model,
+      { messages: context.messages, tools: [] } as never,
+      { ...model.compat, requiresReasoningContentOnAssistantMessages: true },
+      {},
+    ) as Array<Record<string, unknown>>
+    const assistant = wire.find((item) => item.role === 'assistant')
+    expect(assistant?.reasoning_content).toBe('THINK-ONE')
+  })
+
+  it('🔴 toStreamChunks records per-block replay metadata and the emitting api on finish', async () => {
+    const { chunks } = await drive([
+      { type: 'thinking_start', contentIndex: 0, partial: message() },
+      {
+        type: 'thinking_end', contentIndex: 0, content: 'hm',
+        partial: message({ content: [{ type: 'thinking', thinking: 'hm', thinkingSignature: 'reasoning_content' }] }),
+      },
+      { type: 'text_start', contentIndex: 1, partial: message() },
+      { type: 'text_end', contentIndex: 1, content: 'hi', partial: message() },
+      { type: 'done', reason: 'stop', message: message({ content: [
+        { type: 'thinking', thinking: 'hm', thinkingSignature: 'reasoning_content' },
+        { type: 'text', text: 'hi' },
+      ] }) },
+    ])
+    const finish = chunks.at(-1) as { replayState?: { response?: { api?: string }; blocks?: unknown[] } }
+    expect(finish.replayState?.blocks).toEqual([
+      { type: 'reasoning', thinkingSignature: 'reasoning_content' },
+      { type: 'text' },
+    ])
+    expect(finish.replayState?.response?.api).toBe('openai-completions')
+  })
+
+  it('🔴 round-trips through the host assembler into a replayed wire body', async () => {
+    // The previous test stops at our own chunk list. This one runs the host's own
+    // BlockAssembler over that list, then our toPiContext over the assembled message, then
+    // pi-ai's convertMessages: the exact path a second request takes.
+    const { BlockAssembler } = await import('@deepseek-ai/dsh-llm')
+    const { chunks } = await drive([
+      { type: 'thinking_start', contentIndex: 0, partial: message() },
+      {
+        type: 'thinking_end', contentIndex: 0, content: 'THINK-ONE',
+        partial: message({ content: [{ type: 'thinking', thinking: 'THINK-ONE', thinkingSignature: 'reasoning_content' }] }),
+      },
+      { type: 'toolcall_start', contentIndex: 1, partial: message() },
+      {
+        type: 'toolcall_end', contentIndex: 1, content: '',
+        toolCall: { type: 'toolCall', id: 'call_1', name: 'grep', arguments: { pattern: 'x' } },
+        partial: message(),
+      },
+      { type: 'done', reason: 'toolUse', message: message() },
+    ])
+    const assembler = new BlockAssembler()
+    for (const chunk of chunks) assembler.push(chunk as never)
+    const durable = assembler.message({ provider: PROVIDER_ID, model: ADVERTISED_MODEL_ID }) as unknown as
+      Record<string, unknown>
+    expect(assembler.replayState).toBeDefined()
+
+    const model = piModel()
+    const context = toPiContext(
+      {
+        provider: PROVIDER_ID,
+        model: ADVERTISED_MODEL_ID,
+        messages: [{ role: 'user', content: [{ type: 'text', text: 'go' }] }, durable],
+        tools: [tool],
+      } as never,
+      undefined,
+      model,
+    )
+    const { convertMessages } = await import('@earendil-works/pi-ai/api/openai-completions')
+    const wire = convertMessages(
+      model,
+      { messages: context.messages, tools: [] } as never,
+      { ...model.compat, requiresReasoningContentOnAssistantMessages: true },
+      {},
+    ) as Array<Record<string, unknown>>
+    const assistant = wire.find((item) => item.role === 'assistant')
+    expect(assistant?.reasoning_content).toBe('THINK-ONE')
+  })
+
+  it('🔴 the real outbound HTTP body carries reasoning_content', async () => {
+    // A locally captured HTTP request, through pi-ai's real streamSimple — not convertMessages.
+    // The previous tests prove the conversion; this one proves the body that leaves the process.
+    const { createServer } = await import('node:http')
+    const { createModels, createProvider } = await import('@earendil-works/pi-ai')
+    const { apiImplementations } = await import('../src/adapter.js')
+
+    let body = ''
+    const server = createServer((req, res) => {
+      req.on('data', (chunk) => { body += chunk })
+      req.on('end', () => {
+        res.writeHead(200, { 'content-type': 'text/event-stream' })
+        res.write(`data: ${JSON.stringify({ id: 'c1', choices: [{ index: 0, delta: { content: 'ok' }, finish_reason: 'stop' }], usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } })}\n\n`)
+        res.write('data: [DONE]\n\n')
+        res.end()
+      })
+    })
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    const port = (server.address() as { port: number }).port
+    try {
+      const model = buildPiModel(channel({
+        api: 'openai-completions',
+        baseURL: `http://127.0.0.1:${port}/v1`,
+        compat: { requiresReasoningContentOnAssistantMessages: true, thinkingFormat: 'deepseek' },
+      }))
+      const models = createModels()
+      models.setProvider(createProvider({
+        id: PROVIDER_ID,
+        name: 'test',
+        baseUrl: model.baseUrl,
+        auth: { apiKey: { name: 'test', resolve: async () => ({ auth: { apiKey: 'sk-test' } }) } },
+        models: [model],
+        api: apiImplementations(),
+      }))
+      const context = toPiContext({
+        provider: PROVIDER_ID,
+        model: ADVERTISED_MODEL_ID,
+        messages: [{ role: 'user', content: [{ type: 'text', text: 'go' }] }, assistantTurn()],
+        tools: [tool],
+      } as never, undefined, model)
+      const events = models.streamSimple(model, context, { apiKey: 'sk-test' })
+      for await (const event of events) void event
+      const sent = JSON.parse(body) as { messages: Array<Record<string, unknown>> }
+      const assistant = sent.messages.find((item) => item.role === 'assistant')
+      expect(assistant?.reasoning_content).toBe('THINK-ONE')
+    } finally {
+      server.close()
+    }
   })
 })
 
