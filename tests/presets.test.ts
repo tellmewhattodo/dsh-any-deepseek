@@ -215,6 +215,18 @@ describe('presets', () => {
     expect(CHANNEL_PRESETS['deepseek-official']?.api).toBe('openai-responses')
   })
 
+  describe('Ollama Cloud — 版本标签是 model id 的一部分', () => {
+    it('🔴 pins the :1214 tag; the bare id is a stale September snapshot', () => {
+      // Measured 2026-12-18 via `https://ollama.com/api/tags`: bare `deepseek-v4.1-flash`
+      // has modified_at 2026-09-10 (size 486,723,007,816, digest 97308b916fc3), while
+      // `deepseek-v4.1-flash:1214` is 2026-12-14 (size 510,296,712,944, digest 284e2522e292).
+      // All three tags (``, `:1017`, `:1214`) answer 200 on `/v1/chat/completions`, so a wrong
+      // tag does not error — it serves the wrong weights. Never strip the tag.
+      expect(CHANNEL_PRESETS.ollama?.model).toBe('deepseek-v4.1-flash:1214')
+      expect(CHANNEL_PRESETS.ollama?.model).not.toBe('deepseek-v4.1-flash')
+    })
+  })
+
   it('🔴 but does NOT assume Responses where it is unverified', () => {
     // "Prefer" is not "assume": a relay that 404s `/responses` would fail every request. A preset
     // declares Responses only where the endpoint is documented to serve it; the rest stay on
@@ -380,4 +392,3 @@ describe('README 引用的图片真实存在', () => {
     }
   })
 })
-

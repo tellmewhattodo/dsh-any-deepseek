@@ -43,7 +43,8 @@
 
    | 渠道 | 它要的写法 | 说明 |
    |---|---|---|
-   | OpenCode Go / Ollama / Open Design | `deepseek-v4.1-flash` | 中转站的写法 |
+   | OpenCode Go / Open Design | `deepseek-v4.1-flash` | 中转站的写法 |
+   | **Ollama Cloud** | **`deepseek-v4.1-flash:1214`** | **版本标签是 id 的一部分**（光秃的 `deepseek-v4.1-flash` 是 2026-09-10 的旧快照，且三个 id 都回 200 ⇒ 写错不报错、静默换了权重） |
    | DeepSeek Official | `deepseek-flash` | 官方自己的短拼写 |
    | **Tencent TokenHub** | **`deepseek-v4-flash-202605`** | **`-202605` 是 id 的一部分，不是日期** |
 

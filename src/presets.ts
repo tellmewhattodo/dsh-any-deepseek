@@ -590,7 +590,14 @@ export const CHANNEL_PRESETS: Readonly<Record<string, ChannelPreset>> = {
   ollama: {
     displayName: 'Ollama Cloud',
     api: 'openai-completions',    baseURL: 'https://ollama.com/v1',
-    model: 'deepseek-v4.1-flash',
+    // 🔴 The version tag IS part of the id. Measured 2026-12-18 on `https://ollama.com/api/tags`:
+    // bare `deepseek-v4.1-flash` has modified_at 2026-09-10 (size 486,723,007,816, digest
+    // 97308b916fc3) — an old snapshot, NOT the current model. Three ids exist side by side
+    // (`deepseek-v4.1-flash`, `:1017`, `:1214`), all answer 200 on `/v1/chat/completions`, so a
+    // wrong tag fails silently by serving the wrong weights. `:1214` has modified_at 2026-12-14
+    // (size 510,296,712,944, digest 284e2522e292) and is the id `/v1/models` advertises.
+    // Same class as Tencent TokenHub's `-202605`: never "normalise" a version suffix away.
+    model: 'deepseek-v4.1-flash:1214',
     ...V41_FLASH_CAPS,
     // 🔴 `/api/balance`, not `/v1/balance`: Ollama's inference lives under `/v1` but its account
     // surface is the native `/api` tree (docs.ollama.com/api/balance). Reporting the inference

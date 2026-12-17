@@ -8,6 +8,36 @@
 > （每个 release 提交对应那一版的内容）。正文本身未丢失，只是被并入了上方标题。
 > 工具已修（改为插入 + 集合包含判据），**但历史边界不予臆造回填** —— 猜一个边界比缺一个边界更坏。
 
+## v0.1.3
+
+### Ollama Cloud：model id 钉到 `deepseek-v4.1-flash:1214`（版本标签是 id 的一部分）
+
+owner 派单（2026-12-18）：「ollama 渠道的 deepseek 1214 版本要换 model 的 id，查证下、切换下」。
+
+**改了什么**：`src/presets.ts` 的 `ollama` 预设 `model: 'deepseek-v4.1-flash'` →
+`'deepseek-v4.1-flash:1214'`。CONTRIBUTING 的「各家模型写法」表同步改成这一行。
+
+**为什么**（2026-12-18 实测 `https://ollama.com/api/tags` 与 `/v1/models`）：
+
+| id | modified_at | size | digest |
+|---|---|---|---|
+| `deepseek-v4.1-flash` | 2026-09-10 | 486,723,007,816 | 97308b916fc3 |
+| `deepseek-v4.1-flash:1017` | 2026-10-17 | 486,723,007,816 | 7f8e880bc207 |
+| `deepseek-v4.1-flash:1214` | 2026-12-14 | 510,296,712,944 | 284e2522e292 |
+
+三个 id 在 `/v1/chat/completions` 上**都回 200** ⇒ 写错不会报错，只会**静默换了权重**；
+光秃的 `deepseek-v4.1-flash` 是 9 月快照，不是 1214。与 Tencent TokenHub 的 `-202605` 同款坑：
+版本后缀不是可以「规整掉」的多余字符。
+
+**顺带核过、未改**：`/api/show` 报 `capabilities: completion, thinking, tools, vision`、
+`context_length 1048576`、thinking 档 `[false, low, high, max]`（默认 high）。
+预设仍继承 `V41_FLASH_CAPS`（1M / 384k、`text+image`）；`reasoning_effort: medium` 实测回 200，
+故档位表不动 —— 本次只改 owner 点名的 id。
+
+**判据**：新增 1 条（`tests/presets.test.ts` 钉 `:1214` 且不许退回裸 id）；
+负控制改回裸 id ⇒ **精确红 1 条**。**452 用例 ✓ / typecheck 双半 ✓ / typecheck-host 0.3.0-rc.1 双半 ✓ /
+build ✓ / pack-check ✓**。node half 变了 ⇒ 需重启宿主生效。
+
 ## v0.1.2
 
 ### 思考回传：把历史 `reasoning_content` 按 DeepSeek 文档合规地送回模型
